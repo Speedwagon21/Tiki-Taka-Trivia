@@ -1,0 +1,21 @@
+{
+  "name": "recoup",
+  "version": "1.0.0",
+  "description": "Recover revenue lost to failed card payments for subscription businesses on Stripe.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --env-file=.env --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "express": "^4.22.3",
+    "pg": "^8.23.1",
+    "stripe": "^23.2.0"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20.6"
+  }
+}
