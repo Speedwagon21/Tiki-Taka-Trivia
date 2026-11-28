@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const { WebSocketServer, WebSocket } = require("ws");
 const { RoomManager } = require("./game");
+const { createHub, cleanName, cleanStake, cleanWallet, MAX_PAYLOAD } = require("./protocol");
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 const MIME = {
@@ -16,20 +17,6 @@ const SECURITY_HEADERS = {
   "Referrer-Policy": "strict-origin-when-cross-origin",
   "X-Frame-Options": "DENY"
 };
-
-/* ----- input cleaning: everything from a client is untrusted ----- */
-const cleanName = v => {
-  const s = String(v ?? "").replace(/[\u0000-\u001f\u007f<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 20);
-  return s || "Player";
-};
-const cleanWallet = v => (typeof v === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) ? v : null);
-const cleanKey = v => (typeof v === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : null);
-const cleanRecent = v => (Array.isArray(v) ? v.filter(x => typeof x === "string" && x.length < 20).slice(0, 60) : []);
-function cleanStake(v) {
-  const n = Number(v);
-  if (!Number.isFinite(n) || n < 0.01 || n > 1000) return null;
-  return Math.round(n * 100) / 100;
-}
 
 function serveStatic(req, res) {
   if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(405, SECURITY_HEADERS); return res.end(); }
@@ -57,96 +44,15 @@ function serveStatic(req, res) {
 function createServer(gameOpts = {}) {
   const manager = new RoomManager(gameOpts);
   const server = http.createServer(serveStatic);
-  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 4096 });
-  const liveByKey = new Map();          // client key -> the socket currently using it
+  const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_PAYLOAD });
+  const hub = createHub(manager);
 
   wss.on("connection", ws => {
-    let key = null;
     ws.isAlive = true;
     ws.on("pong", () => { ws.isAlive = true; });
-    const send = msg => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); };
-    const fail = message => send({ type: "error", message });
-
-    // Simple flood guard: at most 20 messages per second per socket
-    let windowStart = Date.now(), count = 0;
-
-    ws.on("message", raw => {
-      const now = Date.now();
-      if (now - windowStart > 1000) { windowStart = now; count = 0; }
-      if (++count > 20) return;
-
-      let msg;
-      try { msg = JSON.parse(raw); } catch { return; }
-      if (!msg || typeof msg.type !== "string") return;
-
-      if (msg.type === "hello") {
-        const k = cleanKey(msg.key);
-        if (!k) return fail("Bad client key.");
-        const other = liveByKey.get(k);
-        if (other && other !== ws && other.readyState === WebSocket.OPEN) return send({ type: "rekey" });
-        key = k;
-        liveByKey.set(key, ws);
-        const entry = manager.find(key);
-        if (entry) entry.room.reconnect(entry.player, send);
-        return send({ type: "hello", resumed: Boolean(entry) });
-      }
-      if (!key) return fail("Say hello first.");
-
-      const who = () => ({
-        key, send, name: cleanName(msg.name), wallet: cleanWallet(msg.wallet), recent: cleanRecent(msg.recent)
-      });
-      const entry = manager.find(key);
-
-      switch (msg.type) {
-        case "create": {
-          const stake = cleanStake(msg.stake);
-          const currency = msg.currency === "USDC" ? "USDC" : "SOL";
-          const w = who();
-          if (!w.wallet) return fail("Connect a wallet before creating a room.");
-          if (stake === null) return fail("Enter a stake between 0.01 and 1000.");
-          const r = manager.create(w, { stake, currency });
-          if (r.error) fail(r.error);
-          return;
-        }
-        case "practice": {
-          const r = manager.practice(who());
-          if (r.error) fail(r.error);
-          return;
-        }
-        case "lookup": {
-          const r = manager.lookup(msg.code);
-          return send(r.error ? { type: "error", message: r.error, about: "lookup" } : { type: "lookup", room: r });
-        }
-        case "join": {
-          const w = who();
-          if (!w.wallet) return fail("Connect a wallet before joining.");
-          const r = manager.join(w, msg.code);
-          if (r.error) send({ type: "error", message: r.error, about: "join" });
-          return;
-        }
-        case "start": {
-          if (!entry) return fail("You are not in a room.");
-          const err = entry.room.start(entry.player);
-          if (err) fail(err);
-          return;
-        }
-        case "answer":
-          if (entry) entry.room.answer(entry.player, msg.index, msg.choice);
-          return;
-        case "leave":
-          if (entry) entry.room.removePlayer(entry.player);
-          return send({ type: "left" });
-        default:
-          return;
-      }
-    });
-
-    ws.on("close", () => {
-      if (!key || liveByKey.get(key) !== ws) return;   // a newer socket already took over
-      liveByKey.delete(key);
-      const entry = manager.find(key);
-      if (entry) entry.room.disconnect(entry.player);
-    });
+    const conn = hub.connect(text => ws.send(text), () => ws.readyState === WebSocket.OPEN);
+    ws.on("message", raw => conn.message(raw.toString()));
+    ws.on("close", () => conn.close());
   });
 
   // Drop sockets that stop answering pings (phones going to sleep, dead proxies)

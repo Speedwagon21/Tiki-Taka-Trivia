@@ -28,14 +28,26 @@ To play with yourself, open two browser windows (or one normal and one private),
 ## Layout
 
 ```
-server/index.js      HTTP static server + WebSocket endpoint at /ws
+server/index.js      Node host: HTTP static server + WebSocket endpoint at /ws
+server/protocol.js   the room protocol, shared by the Node and Cloudflare hosts
 server/game.js       rooms, rounds, scoring, payouts, bot
 server/questions.js  question bank (server-only)
 public/              the front end (index.html, script.js, style.css)
 test/                node:test suites
+worker/index.js      Cloudflare host: Worker + Lobby Durable Object
+wrangler.jsonc       Cloudflare config
 render.yaml          one-click deploy on Render
 ```
 
 ## Deploy
+
+### Cloudflare
+
+The Worker serves `public/` as static assets and sends `/ws` to a single Durable Object (`Lobby`) that holds every room in memory, which is the Cloudflare version of "run a single instance". It runs on the Workers free plan.
+
+- **From the dashboard:** Workers & Pages → Create → Import a repository → pick this repo. Leave the build command empty and use `npx wrangler deploy` as the deploy command. Every push to the branch redeploys.
+- **From your machine:** `npx wrangler login`, then `npm run cf:deploy`. Use `npm run cf:dev` to run it locally on Cloudflare's runtime.
+
+### Node hosts
 
 Any Node 20+ host that supports WebSockets works. On Render, create a Blueprint from this repo, which uses `render.yaml`, or a Web Service with build command `npm ci` and start command `npm start`. Rooms live in memory, so run a single instance.

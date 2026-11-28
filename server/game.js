@@ -1,6 +1,5 @@
 /* Room and match engine. The server owns the clock, the questions and the scores,
    so clients only ever send "start", "answer" and "leave". */
-const crypto = require("crypto");
 const { TIERS } = require("./questions");
 
 const DEFAULTS = {
@@ -18,7 +17,7 @@ const BOT_ACCURACY = [0.8, 0.6, 0.4];           // per tier: Easy, Medium, Hard
 const BOT_NAMES = ["Rival Bot"];
 
 const randomFrom = (alphabet, length) =>
-  Array.from(crypto.randomBytes(length), b => alphabet[b % alphabet.length]).join("");
+  Array.from(globalThis.crypto.getRandomValues(new Uint8Array(length)), b => alphabet[b % alphabet.length]).join("");
 const fakeTxHash = () => randomFrom(BASE58, 44);
 const round2 = n => Math.round(n * 100) / 100;
 
