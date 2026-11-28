@@ -1,0 +1,21 @@
+// Cloudflare Workers config. Deploy with `npx wrangler deploy`,
+// or connect this repo in the Cloudflare dashboard (Workers & Pages -> Create -> Import a repository).
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "tiki-taka-trivia",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    // /ws and /healthz must reach the Worker instead of the asset server
+    "run_worker_first": ["/ws", "/healthz"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "LOBBY", "class_name": "Lobby" }]
+  },
+  // SQLite-backed Durable Objects are available on the Workers free plan
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lobby"] }],
+  "observability": { "enabled": true }
+}
