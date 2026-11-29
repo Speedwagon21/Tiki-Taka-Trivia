@@ -555,3 +555,34 @@ test("items: what a player wears and their rating show on everyone's room screen
     ana.close(); ben.close();
   } finally { await stop(); }
 });
+
+test("security: guessing one account's password from many addresses still locks it after 20 tries", async () => {
+  const saved = process.env.TRUST_PROXY;
+  process.env.TRUST_PROXY = "1";
+  const { port, stop } = await coinServer();
+  try {
+    const owner = await client(port, "lock-owner");
+    owner.send({ type: "register", username: "target", password: "password123", acceptTerms: true });
+    await owner.next("account", m => m.token);
+    // 4 tries from each of 6 addresses: no address hits its own limit of 10
+    let last;
+    for (let i = 0; i < 6; i++) {
+      const ws = new WebSocket(`ws://localhost:${port}/ws`, { headers: { "cf-connecting-ip": `203.0.113.${i + 1}` } });
+      await new Promise(r => ws.on("open", r));
+      const inbox = [];
+      ws.on("message", raw => inbox.push(JSON.parse(raw)));
+      ws.send(JSON.stringify({ type: "hello", key: `lock-guess-${i}`.padEnd(16, "0") }));
+      for (let j = 0; j < 4; j++) ws.send(JSON.stringify({ type: "login", username: "target", password: "wrong" + j }));
+      for (let t = 0; t < 100 && inbox.filter(m => m.type === "error").length < 4; t++) await new Promise(r => setTimeout(r, 20));
+      last = inbox.filter(m => m.type === "error").pop();
+      ws.close();
+    }
+    assert.match(last.message, /Too many wrong passwords for this account/);
+    owner.send({ type: "login", username: "target", password: "password123" });
+    assert.match((await owner.next("error", m => m.about === "auth")).message, /Too many wrong passwords/, "even the right password waits out the lock");
+    owner.close();
+  } finally {
+    if (saved === undefined) delete process.env.TRUST_PROXY; else process.env.TRUST_PROXY = saved;
+    await stop();
+  }
+});
