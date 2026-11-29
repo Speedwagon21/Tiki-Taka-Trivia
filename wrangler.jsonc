@@ -26,7 +26,7 @@
     // Cloudflare is the proxy: trust its cf-connecting-ip and cf-ipcountry headers
     "TRUST_PROXY": "1",
     // Accounts that can use the admin page at /admin/ (comma-separated usernames)
-    "ADMIN_USERS": "sandisokani"
+    "ADMIN_USERS": "sandisokani,sandy"
   },
   "observability": { "enabled": true }
 }
