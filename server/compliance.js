@@ -11,7 +11,8 @@ const fs = require("fs");
 const path = require("path");
 
 const DEFAULT_BLOCKED = "CU,IR,KP,SY";
-const LIST_FILE = path.join(__dirname, "..", "data", "sanctioned-wallets.txt");
+// Node only: on Cloudflare there is no file system path (the list is bundled and handed over with setSanctionsList)
+const LIST_FILE = typeof __dirname === "string" ? path.join(__dirname, "..", "data", "sanctioned-wallets.txt") : null;
 
 /* The visitor's two-letter country, or null when unknown (not behind the proxy, or no header) */
 function countryOf(req) {
@@ -41,6 +42,7 @@ function sanctionedWallets() {
   if (fixed || (listed && Date.now() - listedAt < 60000)) return listed;
   listedAt = Date.now();
   try {
+    if (!LIST_FILE) throw new Error("no sanctions file on this host");
     listed = parseList(fs.readFileSync(LIST_FILE, "utf8"));
   } catch { listed = listed || new Set(); }
   return listed;
