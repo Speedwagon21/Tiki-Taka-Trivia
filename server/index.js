@@ -50,6 +50,7 @@ function serveStatic(req, res, rpc) {
     res.writeHead(302, { Location: "/play/" + url.search, ...SECURITY_HEADERS });
     return res.end();
   }
+  if (rel === "/admin") { res.writeHead(302, { Location: "/admin/", ...SECURITY_HEADERS }); return res.end(); }
   if (rel.endsWith("/")) rel += "index.html";
   // The Solana library the page needs to build a stake payment, served from our own origin
   const file = rel === "/vendor/web3.js" ? WEB3_BUNDLE : path.normalize(path.join(PUBLIC_DIR, rel));

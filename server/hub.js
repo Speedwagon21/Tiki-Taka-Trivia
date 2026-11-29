@@ -8,6 +8,10 @@ const { REDEEM_MIN } = require("./coins");
 const { countryOf, regionAllowed, isSanctioned } = require("./compliance");
 
 const OPEN = 1;                       // WebSocket readyState for an open socket, the same in `ws` and browsers
+
+/* Usernames allowed on the admin page, from ADMIN_USERS (comma-separated). Read at each sign-in, so a change applies at once. */
+const adminUsers = () => new Set(String(process.env.ADMIN_USERS || "").split(",").map(u => u.trim().toLowerCase()).filter(Boolean));
+const adminError = message => Object.assign(new Error(message), { userMessage: message });
 const LIMITS = { perIp: 20, total: 5000, lookupsPerMin: 30, msgsPerSec: 20 };
 
 /* ----- input cleaning: everything from a client is untrusted ----- */
@@ -70,6 +74,16 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
 
   const sockets = new Set();            // every open connection
 
+  /* What's happening right now, for the admin page (matchmade rooms have no code to show) */
+  const liveSummary = () => ({
+    connections: sockets.size,
+    searching: manager.queue.size,
+    rooms: [...manager.rooms.values()].map(r => ({
+      code: r.matched ? null : r.code, mode: r.mode, currency: r.currency, stake: r.stake, phase: r.phase,
+      players: r.active.map(p => ({ name: p.name, connected: p.connected !== false }))
+    }))
+  });
+
   /* Whether a new connection may open: same-site browsers only, and under the address and total caps */
   function canConnect(req, origin) {
     // A browser on another site must not be able to drive our socket; non-browser clients send no Origin
@@ -90,6 +104,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
       if (ip) perIp.get(ip) > 1 ? perIp.set(ip, perIp.get(ip) - 1) : (perIp.delete(ip), lookups.delete(ip));
     });
     let key = null, account = null;     // account: the signed-in account's id
+    let admin = null;                   // the account's username when it is named in ADMIN_USERS
     ws.isAlive = true;
     ws.on("pong", () => { ws.isAlive = true; });
     const send = msg => { if (ws.readyState === OPEN) ws.send(JSON.stringify(msg)); };
@@ -150,7 +165,45 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
       accountSockets.get(id).add(send);
       const a = await coins.account(id);
       looks.set(id, a.look);
-      send({ type: "account", account: a, ...(token ? { token } : {}) });
+      admin = a && adminUsers().has(String(a.username).toLowerCase()) ? a.username : null;
+      send({ type: "account", account: a && { ...a, admin: Boolean(admin) }, ...(token ? { token } : {}) });
+    };
+
+    /* Admin page requests. Every change is logged with who made it, and coin changes go through the ledger. */
+    const adminOp = async m => {
+      const id = Number(m.id);
+      switch (m.op) {
+        case "overview": return { overview: await coins.adminOverview(), live: liveSummary() };
+        case "players": return { players: await coins.adminPlayers(m.search) };
+        case "player": return { player: await coins.adminPlayer(id) };
+        case "adjust": {
+          const currency = m.currency === "GC" || m.currency === "SC" ? m.currency : null;
+          const amount = Number(m.amount);
+          if (!currency) throw adminError("Pick Gold or Sweeps Coins.");
+          if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 10000000) throw adminError("Enter an amount between -10,000,000 and 10,000,000, other than zero.");
+          const units = Math.round(amount * coins.unit[currency]);
+          await coins.adminAdjust(id, currency, units, m.note, admin);
+          console.log("ADMIN", JSON.stringify({ by: admin, op: "adjust", account: id, currency, units, note: m.note }));
+          return { player: await coins.adminPlayer(id), done: `${amount > 0 ? "Gave" : "Took back"} ${Math.abs(amount).toLocaleString("en")} ${currency}.` };
+        }
+        case "verify": {
+          await coins.adminSetVerified(id, m.verified === true);
+          console.log("ADMIN", JSON.stringify({ by: admin, op: "verify", account: id, verified: m.verified === true }));
+          return { player: await coins.adminPlayer(id), done: m.verified === true ? "Marked verified." : "Marked not verified." };
+        }
+        case "cashouts": return { cashouts: await coins.adminCashouts(m.all === true) };
+        case "resolve": {
+          const status = m.status === "paid" ? "paid" : m.status === "rejected" ? "rejected" : null;
+          const note = String(m.note || "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 200);
+          if (!status) throw adminError("Pick paid or rejected.");
+          if (!note) throw adminError(status === "paid" ? "Paste the payout's transaction signature." : "Say why it was rejected.");
+          try { await coins.resolveRedemption(id, status, note); }
+          catch { throw adminError("That cash-out is no longer waiting for review."); }
+          console.log("ADMIN", JSON.stringify({ by: admin, op: "resolve", redemption: id, status, note }));
+          return { cashouts: await coins.adminCashouts(false), done: status === "paid" ? "Marked paid." : "Rejected; the coins went back to the player." };
+        }
+        default: throw adminError("Unknown request.");
+      }
     };
 
     ws.on("message", async raw => { try {
@@ -211,6 +264,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           if (!coins || !account) return;
           accountSockets.get(account)?.delete(send);
           account = null;
+          admin = null;
           await coins.logout(msg.session);
           return send({ type: "account", account: null });
         case "redeem": {          // cash out Sweeps Coins to a Solana wallet (paid by hand after review)
@@ -274,6 +328,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           manager.leaveCurrent(key);
           accountSockets.get(account)?.delete(send);
           account = null;
+          admin = null;
           return send({ type: "deleted" });
         }
         case "purchases":
@@ -390,6 +445,10 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
         case "leave":
           if (entry) entry.room.removePlayer(entry.player);
           return send({ type: "left" });
+        case "admin":             // the admin page (/admin/); only accounts named in ADMIN_USERS
+          if (!coins || !account || !admin) return send({ type: "error", message: "This page is for admins only.", about: "admin" });
+          try { return send({ type: "admin", op: msg.op, ...await adminOp(msg) }); }
+          catch (err) { if (!err.userMessage) throw err; return send({ type: "error", message: err.userMessage, about: "admin" }); }
         default:
           return;
       }

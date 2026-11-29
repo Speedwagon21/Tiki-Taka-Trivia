@@ -37,5 +37,9 @@ fs.writeFileSync(path.join(pub, "_headers"), `/*
 
 /play/
   Cache-Control: no-cache
+
+/admin/*
+  Cache-Control: no-cache
+  X-Robots-Tag: noindex, nofollow
 `);
 console.log("Prepared public/ for Cloudflare");
