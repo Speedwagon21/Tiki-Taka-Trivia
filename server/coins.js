@@ -219,9 +219,9 @@ async function createCoins(pool) {
   /* Account rows for the admin page; `where` is a fixed SQL condition on `a`, values go in params */
   async function adminAccounts(where, params) {
     const r = await pool.query(`SELECT a.id, a.username, a.gc, a.sc, a.sc_locked, a.verified, a.created_at, a.deleted_at,
-        a.paused_until, a.pause_kind, a.st_matches, a.st_wins,
-        (SELECT MAX(created_at) FROM ledger l WHERE l.account_id = a.id) AS last_seen
-      FROM accounts a WHERE ${where} ORDER BY a.id DESC LIMIT 200`, params);
+        a.paused_until, a.pause_kind, a.st_matches, a.st_wins, l.last_seen
+      FROM accounts a LEFT JOIN (SELECT account_id, MAX(created_at) AS last_seen FROM ledger GROUP BY account_id) l ON l.account_id = a.id
+      WHERE (${where}) ORDER BY a.id DESC LIMIT 200`, params);
     return r.rows.map(a => ({
       id: a.id, username: a.username, GC: Number(a.gc), SC: Number(a.sc), redeemable: Math.max(0, Number(a.sc) - Number(a.sc_locked)),
       verified: Boolean(a.verified), joined: new Date(a.created_at).toISOString(), closed: Boolean(a.deleted_at),
