@@ -36,7 +36,6 @@ public/              the front end (index.html, script.js, style.css)
 test/                node:test suites
 worker/index.js      Cloudflare host: Worker + Lobby Durable Object
 wrangler.jsonc       Cloudflare config
-render.yaml          one-click deploy on Render
 ```
 
 ## Deploy
@@ -50,4 +49,4 @@ The Worker serves `public/` as static assets and sends `/ws` to a single Durable
 
 ### Node hosts
 
-Any Node 20+ host that supports WebSockets works. On Render, create a Blueprint from this repo, which uses `render.yaml`, or a Web Service with build command `npm ci` and start command `npm start`. Rooms live in memory, so run a single instance.
+The Node server (`npm start`) also runs on any Node 20+ host that supports WebSockets. Rooms live in memory, so run a single instance.
