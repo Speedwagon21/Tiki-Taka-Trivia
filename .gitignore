@@ -3,3 +3,7 @@ node_modules/
 *.log
 .taste-skill/
 shots/
+public/vendor/
+public/_headers
+.wrangler/
+dist/

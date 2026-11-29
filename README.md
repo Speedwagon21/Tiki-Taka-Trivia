@@ -90,7 +90,8 @@ To try it alone, open two browser windows (or one normal and one private). Creat
 ## Layout
 
 ```
-server/index.js      HTTP static server + WebSocket endpoint at /ws
+server/index.js      Node host: HTTP static server + WebSocket endpoint at /ws
+server/hub.js        what happens on each connection (shared by the Node and Cloudflare hosts)
 server/game.js       rooms, matchmaking, rounds, scoring, payouts
 server/escrow.js     on-chain stake payments, payouts and refunds
 server/coins.js      accounts, Gold and Sweeps Coin balances, the ledger, packs, cash-outs
@@ -100,9 +101,22 @@ public/index.html    the landing page (built with the design-taste-frontend skil
 public/play/         the game itself (index.html, script.js, style.css), at /play/
 public/assets/       the landing page's design kit (MIT, see LICENSE-tasteskill.txt), photos and game captures
 test/                node:test suites
-render.yaml          one-click deploy on Render
+worker/              Cloudflare host: the Worker (index.js) and the Lobby Durable Object (lobby.js)
+wrangler.jsonc       Cloudflare config
 ```
 
 ## Deploy
 
-Any Node 20+ host that supports WebSockets works. On Render, create a Blueprint from this repo, which uses `render.yaml`, or a Web Service with build command `npm ci` and start command `npm start`. Rooms and the matchmaking queue live in memory, so run a single instance.
+### Cloudflare (where it runs now)
+
+The Worker serves `public/` as static assets and sends `/ws` to one Durable Object (`Lobby`) that runs every room, which is the Cloudflare version of "run a single instance". Accounts and coins stay in Postgres.
+
+- Every push to `main` deploys through Workers Builds. To deploy by hand: `npx wrangler login`, then `npm run cf:deploy`.
+- Secrets (Worker → Settings → Variables and Secrets): `DATABASE_URL` (the Postgres connection string; without it there are no accounts or coin games) and, if used, `ESCROW_SECRET` and `SOLANA_RPC`. Plain settings such as `TRUST_PROXY`, `BLOCKED_COUNTRIES`, `SOL_USD`, `CRYPTO_STAKES` and `REDEMPTION` go under `vars` in `wrangler.jsonc`, because each deploy replaces the Worker's plain variables with those.
+- `scripts/build-cf.js` runs before each deploy: it copies `/vendor/web3.js` into `public/` and writes `public/_headers` with the same security headers the Node server sends.
+- The sanctions list is bundled into the Worker, so after `node scripts/update-sanctions.js`, commit and push to apply it.
+- Rooms live in the Durable Object's memory: a deploy ends matches in progress, as a restart did before.
+
+### Any Node host
+
+Any Node 20+ host that supports WebSockets also works: build command `npm ci`, start command `npm start`, and `TRUST_PROXY=1` behind Cloudflare. Rooms and the matchmaking queue live in memory, so run a single instance.

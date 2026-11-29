@@ -1,0 +1,30 @@
+// Cloudflare Workers config. Deploys automatically on every push to main (Workers Builds),
+// or run `npx wrangler deploy`.
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "tiki-taka-trivia",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-01",
+  // Postgres (pg), password hashing (node:crypto) and the Solana library use Node.js APIs
+  "compatibility_flags": ["nodejs_compat"],
+  // Copies /vendor/web3.js in and writes the security headers before every deploy
+  "build": { "command": "node scripts/build-cf.js" },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    // these must reach the Worker instead of the asset server
+    "run_worker_first": ["/", "/play", "/ws", "/healthz"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "LOBBY", "class_name": "Lobby" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lobby"] }],
+  // Plain settings live here because each deploy replaces the Worker's variables with these.
+  // DATABASE_URL and ESCROW_SECRET are secrets: set them in the dashboard (they survive deploys).
+  "vars": {
+    // Cloudflare is the proxy: trust its cf-connecting-ip and cf-ipcountry headers
+    "TRUST_PROXY": "1"
+  },
+  "observability": { "enabled": true }
+}

@@ -1,6 +1,6 @@
 /* Where a player is, and whether a wallet is on a sanctions list.
 
-   Country: Render sits behind Cloudflare, which tells us the visitor's country in the cf-ipcountry header
+   Country: Cloudflare tells us the visitor's country in the cf-ipcountry header
    (only trusted with TRUST_PROXY set, as for the address). BLOCKED_COUNTRIES lists ISO codes that may not
    buy coins, play for Sweeps Coins or cash out. The default is the countries under comprehensive US
    sanctions; a lawyer's list of excluded places goes here. "T1" is Cloudflare's code for Tor.
@@ -32,16 +32,19 @@ function regionAllowed(country, { cashOut = false } = {}) {
   return true;
 }
 
-let listed = null, listedAt = 0;
+let listed = null, listedAt = 0, fixed = false;
+const parseList = text => new Set(String(text).split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#")));
+/* Hosts without the file on disk (Cloudflare bundles it into the Worker) hand the list over once at start-up */
+function setSanctionsList(text) { listed = parseList(text); fixed = true; }
 function sanctionedWallets() {
   // Re-read at most once a minute, so a refreshed file is picked up without a restart
-  if (listed && Date.now() - listedAt < 60000) return listed;
+  if (fixed || (listed && Date.now() - listedAt < 60000)) return listed;
   listedAt = Date.now();
   try {
-    listed = new Set(fs.readFileSync(LIST_FILE, "utf8").split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("#")));
+    listed = parseList(fs.readFileSync(LIST_FILE, "utf8"));
   } catch { listed = listed || new Set(); }
   return listed;
 }
 const isSanctioned = wallet => Boolean(wallet) && sanctionedWallets().has(wallet);
 
-module.exports = { countryOf, regionAllowed, isSanctioned, LIST_FILE };
+module.exports = { countryOf, regionAllowed, isSanctioned, setSanctionsList, LIST_FILE };
