@@ -20,8 +20,8 @@ jobs:
       - name: Boot the Worker locally
         run: |
           npx --yes wrangler@4 dev --port 8787 --ip 127.0.0.1 > wrangler-dev.log 2>&1 &
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8787/healthz && break; sleep 2; done
+          for i in $(seq 1 60); do curl -sf --max-time 5 http://127.0.0.1:8787/healthz && break; sleep 2; done
           curl -sf http://127.0.0.1:8787/healthz | grep -q ok || (cat wrangler-dev.log; exit 1)
           curl -sf http://127.0.0.1:8787/play/ | grep -qi "tiki" || (cat wrangler-dev.log; exit 1)
-          curl -s -o /dev/null -w "%{http_code}" -H "Upgrade: websocket" -H "Connection: Upgrade" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" http://127.0.0.1:8787/ws | grep -q 101 || (cat wrangler-dev.log; exit 1)
+          curl -s --max-time 5 -o /dev/null -w "%{http_code}" -H "Upgrade: websocket" -H "Connection: Upgrade" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" http://127.0.0.1:8787/ws | grep -q 101 || (cat wrangler-dev.log; exit 1)
           echo "Worker boots, serves /play/ and accepts a WebSocket"
