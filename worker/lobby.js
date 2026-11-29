@@ -44,6 +44,8 @@ export class Lobby {
     if (!this.ready) {
       this.ready = (async () => {
         const env = this.env;
+        // The game reads its settings from process.env (as on Node); copy the Worker's text settings there
+        for (const [k, v] of Object.entries(env)) if (typeof v === "string" && process.env[k] === undefined) process.env[k] = v;
         let coins = null, escrow = null;
         if (env.DATABASE_URL) {
           const { default: pg } = await import("pg");

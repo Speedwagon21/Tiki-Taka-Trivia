@@ -601,6 +601,12 @@ test("admin page: only ADMIN_USERS get in; adjustments go through the ledger, ve
     // The player sees the new balance live
     await pat.next("account", m => m.account && m.account.GC === patAcct.GC + 500);
 
+    // Balance updates pushed to an admin keep the admin flag (the admin page must not lock them out)
+    const bossId = (await boss.next("admin", () => false, 1).catch(() => null), boss.inbox.find(m => m.type === "account" && m.account).account.id);
+    boss.send({ type: "admin", op: "adjust", id: bossId, currency: "GC", amount: 1, note: "self test" });
+    const pushed = await boss.next("account", m => m.account && m.account.GC === boss.inbox.find(x => x.type === "account" && x.account).account.GC + 1);
+    assert.equal(pushed.account.admin, true);
+
     boss.send({ type: "admin", op: "verify", id: patAcct.id, verified: true });
     assert.equal((await boss.next("admin", m => m.op === "verify")).player.verified, true);
 

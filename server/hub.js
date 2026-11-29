@@ -64,7 +64,8 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
   const looks = new Map();               // account id -> what it wears and its card rating, kept fresh for rooms
   const pushAccount = id => coins.account(id).then(a => {
     if (a) looks.set(id, a.look); else looks.delete(id);
-    (accountSockets.get(id) || []).forEach(s => s({ type: "account", account: a }));
+    const withAdmin = a && { ...a, admin: adminUsers().has(String(a.username).toLowerCase()) };
+    (accountSockets.get(id) || []).forEach(s => s({ type: "account", account: withAdmin }));
   });
   if (coins) coins.onChange = id => { pushAccount(id).catch(err => console.error("account push failed:", err)); };
   const authTries = new Map();          // address (or socket) -> { start, count }
