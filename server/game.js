@@ -1,5 +1,12 @@
 /* Room and match engine. The server owns the clock, the questions and the scores,
-   so clients only ever send "start", "answer" and "leave". */
+   so clients only ever send "start", "answer", "rematch" and "leave".
+
+   Two modes:
+   - group: a host creates a room, shares the code or link with up to 7 others, and starts the match.
+   - h2h:   head to head, exactly two players. Either a friend joins via a challenge link,
+            or two strangers who picked the same stake are paired by matchmaking.
+            The match starts on its own once both players are in; rematches need both to agree. */
+const crypto = require("crypto");
 const { TIERS } = require("./questions");
 
 const DEFAULTS = {
@@ -7,19 +14,22 @@ const DEFAULTS = {
   revealMs: 2800,      // pause on the correct answer before moving on
   countdownMs: 3000,   // "get ready" before question 1
   graceMs: 30000,      // how long a dropped player keeps their seat before being removed
-  maxPlayers: 8,
-  maxRooms: 1000
+  groupMax: 8,
+  maxRooms: 1000,
+  idleMs: 30 * 60 * 1000,   // a room with no match running is closed after this long
+  sweepMs: 60 * 1000,
+  maxQueue: 1000
 };
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O or 1/I to misread
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-const BOT_ACCURACY = [0.8, 0.6, 0.4];           // per tier: Easy, Medium, Hard
-const BOT_NAMES = ["Rival Bot"];
 
 const randomFrom = (alphabet, length) =>
-  Array.from(globalThis.crypto.getRandomValues(new Uint8Array(length)), b => alphabet[b % alphabet.length]).join("");
+  Array.from(crypto.randomBytes(length), b => alphabet[b % alphabet.length]).join("");
 const fakeTxHash = () => randomFrom(BASE58, 44);
 const round2 = n => Math.round(n * 100) / 100;
+// Other players only ever see a shortened address
+const short = addr => (addr ? addr.slice(0, 4) + "…" + addr.slice(-4) : null);
 
 /* Fisher-Yates shuffle (returns a new array) */
 function shuffle(list, rand = Math.random) {
@@ -56,44 +66,54 @@ function scoreAnswer(isRight, elapsedMs, questionMs) {
 }
 
 /* Who gets what. The top score takes the pot; a shared top score splits it;
-   if every player is level, everyone is refunded. */
-function settle(players, stake) {
+   if every player is level, everyone is refunded. rake: the house's share of a won pot (0 to 1). */
+function settle(players, stake, rake = 0) {
   const pot = round2(stake * players.length);
   const best = Math.max(...players.map(p => p.score));
   const winners = players.filter(p => p.score === best);
   const everyoneLevel = winners.length === players.length;
   const outcome = everyoneLevel ? "refund" : winners.length > 1 ? "split" : "win";
-  const share = everyoneLevel ? stake : round2(pot / winners.length);
+  const share = everyoneLevel ? stake : round2(pot * (1 - rake) / winners.length);
 
   const sorted = [...players].sort((a, b) => b.score - a.score);
   const standings = sorted.map(p => {
     const rank = 1 + sorted.filter(o => o.score > p.score).length;
     const payout = everyoneLevel || p.score === best ? share : 0;
-    return { id: p.id, name: p.name, wallet: p.wallet, isBot: p.isBot, left: p.left,
+    return { id: p.id, name: p.name, wallet: short(p.wallet), left: p.left, look: p.look || null,
              score: p.score, rank, payout, net: round2(payout - stake) };
   });
-  return { pot, outcome, standings, winnerIds: everyoneLevel ? [] : winners.map(p => p.id) };
+  return { pot, outcome, rake: everyoneLevel ? 0 : rake, standings, winnerIds: everyoneLevel ? [] : winners.map(p => p.id) };
 }
 
 class Room {
-  constructor(manager, { code, stake, currency, practice }) {
+  constructor(manager, { code, stake, currency, mode, matched = false }) {
     this.manager = manager;
     this.opts = manager.opts;
     this.code = code;
     this.stake = stake;
     this.currency = currency;
-    this.practice = practice;
+    this.mode = mode;                 // "group" | "h2h"
+    this.matched = matched;           // h2h paired by matchmaking (private: no code to share)
+    this.maxPlayers = mode === "h2h" ? 2 : this.opts.groupMax;
+    // Rooms with a bank hold real stakes: SOL on-chain through the escrow, or Gold or Sweeps Coins from
+    // accounts. Every player has paid `units` (lamports, or whole coins) before each match.
+    this.bank = manager.banks[currency] || null;
+    this.escrowed = Boolean(this.bank);
+    this.units = currency === "SOL" ? Math.round(stake * 1e9) : currency === "SC" ? Math.round(stake * 100) : stake;
+    this.rake = this.bank && this.bank.rake || 0;
     this.players = [];
     this.hostId = null;
-    this.phase = "lobby";           // lobby | countdown | question | reveal | results
+    this.phase = "lobby";             // lobby | countdown | question | reveal | results
     this.round = null;
     this.qIndex = -1;
     this.qStartedAt = 0;
     this.timers = new Set();
-    this.seen = new Set();          // question ids already used in this room
+    this.seen = new Set();            // question ids already used in this room
+    this.rematch = new Set();         // h2h: player ids who asked for a rematch
     this.lastResults = null;
     this.lastReveal = null;
     this.matchNo = 0;
+    this.lastActive = Date.now();
   }
 
   /* ----- timers ----- */
@@ -106,18 +126,22 @@ class Room {
 
   /* ----- players ----- */
   get active() { return this.players.filter(p => !p.left); }
-  get humans() { return this.active.filter(p => !p.isBot); }
   player(id) { return this.players.find(p => p.id === id); }
   inMatch() { return ["countdown", "question", "reveal"].includes(this.phase); }
 
-  addPlayer({ key = null, name, wallet = null, isBot = false, send = null, recent = [] }) {
+  addPlayer({ key = null, name, wallet = null, account = null, send = null, recent = [], paid = 0, look = null }) {
+    this.lastActive = Date.now();
+    // No two players in a room share a name, so nobody can pose as someone else
+    const taken = n => this.active.some(o => o.name.toLowerCase() === n.toLowerCase());
+    for (let i = 2, base = name; taken(name); i++) name = `${base} ${i}`;
     const p = {
-      id: randomFrom(BASE58, 10), key, name, wallet, isBot, send,
-      connected: !isBot ? Boolean(send) : true, left: false, score: 0, answer: null,
-      recent: new Set(recent), dropTimer: null
+      id: randomFrom(BASE58, 10), key, name, wallet, account, send, look,
+      connected: Boolean(send), left: false, score: 0, answer: null,
+      recent: new Set(recent), dropTimer: null,
+      paid                              // lamports this player has in escrow for the next match
     };
     this.players.push(p);
-    if (!isBot && !this.hostId) this.hostId = p.id;
+    if (!this.hostId) this.hostId = p.id;
     return p;
   }
 
@@ -127,27 +151,29 @@ class Room {
       p.left = true; p.connected = false; p.send = null;   // keeps their stake in this pot
     } else {
       this.players = this.players.filter(x => x !== p);
+      this.manager.refund(p, this.currency);                // no match running: they get their stake back
     }
+    this.rematch.delete(p.id);
     if (p.key) this.manager.byKey.delete(p.key);
     if (this.hostId === p.id) this.pickNewHost();
-    if (this.humans.length === 0) return this.manager.close(this);
+    if (this.active.length === 0) return this.manager.close(this);
     this.syncState();
     this.maybeEndQuestionEarly();
   }
 
   pickNewHost() {
-    const next = this.humans.find(p => p.connected) || this.humans[0];
+    const next = this.active.find(p => p.connected) || this.active[0];
     this.hostId = next ? next.id : null;
   }
 
   disconnect(p) {
     p.connected = false;
     p.send = null;
-    if (this.hostId === p.id && this.humans.some(h => h.connected)) this.pickNewHost();
-    if (!this.humans.some(h => h.connected)) {
+    if (this.hostId === p.id && this.active.some(h => h.connected)) this.pickNewHost();
+    if (!this.active.some(h => h.connected)) {
       // Nobody left watching: close the room after the grace period unless someone returns
       p.dropTimer = setTimeout(() => {
-        if (!this.humans.some(h => h.connected)) this.manager.close(this);
+        if (!this.active.some(h => h.connected)) this.manager.close(this);
       }, this.opts.graceMs);
     } else {
       p.dropTimer = setTimeout(() => { if (!p.connected) this.removePlayer(p); }, this.opts.graceMs);
@@ -176,44 +202,75 @@ class Room {
     return {
       type: "room",
       code: this.code,
-      practice: this.practice,
+      mode: this.mode,
+      matched: this.matched,
+      escrowed: this.escrowed,
       phase: this.phase,
       you: forPlayer.id,
       hostId: this.hostId,
       stake: this.stake,
       currency: this.currency,
       pot: round2(this.stake * this.players.length),   // includes anyone who quit mid-match
-
-      maxPlayers: this.opts.maxPlayers,
+      rake: this.rake,
+      maxPlayers: this.maxPlayers,
       matchNo: this.matchNo,
+      rematch: [...this.rematch],
       players: this.active.map(p => ({
-        id: p.id, name: p.name, wallet: p.wallet, isBot: p.isBot,
-        connected: p.connected, score: p.score, isHost: p.id === this.hostId
+        id: p.id, name: p.name, wallet: short(p.wallet), look: p.look || null,
+        connected: p.connected, score: p.score, isHost: p.id === this.hostId, paid: p.paid > 0
       }))
     };
   }
   syncState() { this.players.forEach(p => p.send && p.send(this.state(p))); }
 
   /* ----- match flow ----- */
+
+  /* Group: only the host starts. Head to head never needs a start button. */
   start(by) {
+    if (this.mode === "h2h") return "Head-to-head matches start on their own once both players are in.";
     if (by.id !== this.hostId) return "Only the host can start the match.";
     if (this.inMatch()) return "The match has already started.";
     if (this.active.length < 2) return "You need at least one other player to start.";
-    if (!this.practice && this.humans.some(p => !p.connected)) return "Wait for everyone to reconnect first.";
+    if (this.active.some(p => !p.connected)) return "Wait for everyone to reconnect first.";
+    if (this.escrowed && this.active.some(p => !p.paid)) return "Waiting for everyone to pay their stake for this match.";
+    this.begin();
+    return null;
+  }
 
+  /* "Play again" from the results screen */
+  requestRematch(by) {
+    if (this.mode === "group") return this.start(by);
+    if (this.phase !== "results") return "The match isn't over yet.";
+    if (this.active.length < 2) return "Your opponent has left.";
+    if (this.escrowed && !by.paid) return "Pay your stake for the rematch first.";
+    this.rematch.add(by.id);
+    if (this.active.every(p => this.rematch.has(p.id))) this.begin();
+    else this.syncState();
+    return null;
+  }
+
+  /* A head-to-head starts as soon as the second player arrives */
+  maybeAutoStart() {
+    if (this.mode !== "h2h" || this.inMatch() || this.active.length !== 2) return false;
+    this.begin();
+    return true;
+  }
+
+  begin() {
+    this.lastActive = Date.now();
     this.players = this.active;                     // drop anyone who left the last match
-    this.players.forEach(p => { p.score = 0; p.answer = null; });
+    this.players.forEach(p => { p.score = 0; p.answer = null; p.correct = 0; p.correctMs = 0; });
     const avoid = new Set(this.seen);
     this.players.forEach(p => p.recent.forEach(id => avoid.add(id)));
     this.round = buildRound(avoid);
     this.round.forEach(item => this.seen.add(item.id));
     this.qIndex = -1;
+    this.rematch.clear();
     this.lastResults = null;
     this.phase = "countdown";
     this.syncState();
     this.broadcast({ type: "countdown", ms: this.opts.countdownMs, total: this.round.length });
     this.later(this.opts.countdownMs, () => this.nextQuestion());
-    return null;
   }
 
   nextQuestion() {
@@ -224,7 +281,6 @@ class Room {
     this.lastReveal = null;
     this.active.forEach(p => { p.answer = null; });
     this.active.forEach(p => this.sendQuestion(p));
-    this.active.filter(p => p.isBot).forEach(bot => this.scheduleBot(bot));
     this.later(this.opts.questionMs, () => this.reveal());
   }
 
@@ -244,18 +300,6 @@ class Room {
       yourChoice: p.answer ? p.answer.choice : null,
       answered: this.active.filter(o => o.answer).map(o => o.id)
     });
-  }
-
-  /* Bots "think" for a human-looking stretch, slower and shakier as questions get harder */
-  scheduleBot(bot) {
-    const item = this.round[this.qIndex];
-    const level = item.tier.level;
-    const ms = this.opts.questionMs * (0.2 + Math.random() * 0.5 + level * 0.07);
-    const right = Math.random() < BOT_ACCURACY[level];
-    const wrong = [0, 1, 2, 3].filter(i => i !== item.correct);
-    const choice = right ? item.correct : wrong[Math.floor(Math.random() * wrong.length)];
-    const index = this.qIndex;
-    this.later(Math.min(ms, this.opts.questionMs - 50), () => this.answer(bot, index, choice));
   }
 
   answer(p, index, choice) {
@@ -286,6 +330,7 @@ class Room {
     this.active.forEach(p => {
       const choice = p.answer ? p.answer.choice : null;
       const points = p.answer ? scoreAnswer(choice === item.correct, p.answer.ms, this.opts.questionMs) : 0;
+      if (p.answer && choice === item.correct) { p.correct++; p.correctMs += p.answer.ms; }
       p.score += points;
       picks[p.id] = { choice, points };
     });
@@ -303,28 +348,74 @@ class Room {
   }
 
   finish() {
+    this.lastActive = Date.now();
     this.phase = "results";
     this.matchNo++;
-    const result = settle(this.players, this.stake);
+    const result = settle(this.players, this.stake, this.rake);
     this.lastResults = {
       type: "results",
-      practice: this.practice,
+      mode: this.mode,
       stake: this.stake,
       currency: this.currency,
-      tx: this.practice ? null : fakeTxHash(),
+      escrowed: this.escrowed,
+      tx: this.escrowed ? null : fakeTxHash(),          // escrowed rooms get the real signature once paid
       ...result
     };
+    // A finished match with a winner plays the stakes through (a draw, which anyone can force, doesn't)
+    if (this.bank && this.bank.played && result.outcome !== "refund") {
+      this.bank.played(this.players.filter(p => p.paid).map(p => ({ to: this.manager.payee(p, this.currency), amount: p.paid })))
+        .catch(err => console.error("PLAY-THROUGH FAILED", err));
+    }
+    if (this.escrowed) this.payOut(result);
+    // Player card ratings come from this record
+    const record = this.players.filter(p => p.account).map(p => ({
+      account: p.account, asked: this.round.length, correct: p.correct || 0, correctMs: p.correctMs || 0,
+      won: result.outcome !== "refund" && result.winnerIds.includes(p.id)
+    }));
+    if (record.length && this.manager.onMatch) this.manager.onMatch(record).catch(err => console.error("match record failed:", err));
     this.players = this.active;
     this.syncState();
     this.broadcast(this.lastResults);
   }
+
+  /* Pays the pot: to the winners, or back to everyone on a draw. One transfer, any fee taken from the pot. */
+  payOut(result) {
+    const bank = this.bank, results = this.lastResults, draw = result.outcome === "refund";
+    const held = this.players.reduce((sum, p) => sum + p.paid, 0) - bank.fee;
+    const pot = draw ? held : held - Math.floor(held * (bank.rake || 0));   // a draw is refunded in full
+    const to = draw ? this.players : this.players.filter(p => result.winnerIds.includes(p.id));
+    const each = Math.floor(pot / to.length);
+    const transfers = to.map(p => ({ to: this.manager.payee(p, this.currency), amount: each, reason: draw ? "refund" : "win" }));
+    transfers[0].amount += pot - each * to.length;          // an uneven split's remainder goes to the first winner
+    this.players.forEach(p => { p.paid = 0; });
+    bank.pay(transfers).then(tx => {
+      results.tx = tx;
+      this.broadcast({ type: "payout", tx });
+    }, err => {
+      // shortcut: a failed payout is only logged, so it has to be re-sent by hand from this line
+      console.error("PAYOUT FAILED", JSON.stringify(transfers), err);
+      results.payoutFailed = true;
+      this.broadcast({ type: "payout", failed: true });
+    });
+  }
 }
 
 class RoomManager {
-  constructor(opts = {}) {
+  /* escrow: the SOL escrow, or null. coins: the Gold and Sweeps Coin accounts, or null. */
+  constructor(opts = {}, escrow = null, coins = null) {
+    this.banks = {};
+    if (escrow) this.banks.SOL = escrow;
+    if (coins) { this.banks.GC = coins.bank("GC"); this.banks.SC = coins.bank("SC"); }
     this.opts = { ...DEFAULTS, ...opts };
     this.rooms = new Map();
     this.byKey = new Map();           // client key -> { room, player }
+    this.queue = new Map();           // client key -> { who, stake, currency, since } waiting for an opponent
+    // Abandoned waiting rooms would otherwise pile up until the server is full
+    this.sweeper = setInterval(() => {
+      const cutoff = Date.now() - this.opts.idleMs;
+      [...this.rooms.values()].filter(r => !r.inMatch() && r.lastActive < cutoff).forEach(r => this.close(r));
+    }, this.opts.sweepMs);
+    this.sweeper.unref();
   }
 
   newCode() {
@@ -341,15 +432,16 @@ class RoomManager {
     return entry;
   }
 
-  /* A browser tab can sit in one room at a time */
+  /* A browser tab can be in one room, or one queue, at a time */
   leaveCurrent(key) {
+    this.cancelSearch(key);
     const entry = this.find(key);
     if (entry) entry.room.removePlayer(entry.player);
   }
 
-  open({ stake, currency, practice }) {
+  open({ stake, currency, mode, matched = false }) {
     if (this.rooms.size >= this.opts.maxRooms) return null;
-    const room = new Room(this, { code: this.newCode(), stake, currency, practice });
+    const room = new Room(this, { code: this.newCode(), stake, currency, mode, matched });
     this.rooms.set(room.code, room);
     return room;
   }
@@ -360,46 +452,79 @@ class RoomManager {
     return p;
   }
 
-  create(who, { stake, currency }) {
+  /* Group room, or a head-to-head challenge for a friend */
+  create(who, { stake, currency, mode }) {
     this.leaveCurrent(who.key);
-    const room = this.open({ stake, currency, practice: false });
+    const room = this.open({ stake, currency, mode: mode === "h2h" ? "h2h" : "group" });
     if (!room) return { error: "The server is full right now. Try again in a minute." };
     const p = this.seat(room, who);
     room.syncState();
     return { room, player: p };
   }
 
-  practice(who) {
+  /* Head to head with a stranger: pair with whoever is waiting at the same stake */
+  findMatch(who, { stake, currency }) {
     this.leaveCurrent(who.key);
-    const room = this.open({ stake: 0, currency: "SOL", practice: true });
+    const opponent = [...this.queue.values()].find(e => e.stake === stake && e.currency === currency);
+    if (!opponent) {
+      if (this.queue.size >= this.opts.maxQueue) return { error: "Matchmaking is busy right now. Try again in a minute." };
+      this.queue.set(who.key, { who, stake, currency, since: Date.now() });
+      who.send({ type: "searching", stake, currency });
+      return { waiting: true };
+    }
+    this.queue.delete(opponent.who.key);
+    const room = this.open({ stake, currency, mode: "h2h", matched: true });
     if (!room) return { error: "The server is full right now. Try again in a minute." };
-    const p = this.seat(room, who);
-    room.addPlayer({ name: BOT_NAMES[0], isBot: true });
-    room.start(p);
-    return { room, player: p };
+    this.seat(room, opponent.who);
+    this.seat(room, who);
+    room.maybeAutoStart();                          // goes straight to the countdown
+    return { room };
+  }
+
+  cancelSearch(key) {
+    const entry = this.queue.get(key);
+    if (entry) this.refund(entry.who, entry.currency);
+    return this.queue.delete(key);
+  }
+
+  /* Where a player's winnings go: their wallet for SOL, their account for coins */
+  payee(who, currency) { return currency === "SOL" ? who.wallet : who.account; }
+
+  /* Returns a held stake, less any network fee. Works for a seated player or someone waiting in the queue. */
+  refund(who, currency) {
+    const bank = this.banks[currency];
+    if (!bank || !who.paid) return;
+    const amount = who.paid - bank.fee, send = who.send, to = this.payee(who, currency);
+    who.paid = 0;
+    bank.pay([{ to, amount, reason: "refund" }]).then(
+      tx => send && send({ type: "refund", tx, amount, currency }),
+      err => console.error("REFUND FAILED", currency, to, amount, err));
   }
 
   lookup(code) {
-    const room = this.rooms.get(String(code || "").toUpperCase());
-    if (!room || room.practice) return { error: "No room with that code. Check it and try again." };
+    const room = this.rooms.get(typeof code === "string" ? code.toUpperCase() : "");
+    if (!room || room.matched) return { error: "No room with that code. Check it and try again." };
     const host = room.player(room.hostId);
     return {
-      code: room.code, stake: room.stake, currency: room.currency, phase: room.phase,
-      players: room.active.length, maxPlayers: this.opts.maxPlayers, host: host ? host.name : null
+      code: room.code, mode: room.mode, stake: room.stake, currency: room.currency, phase: room.phase,
+      escrowed: room.escrowed, units: room.units, rake: room.rake,
+      players: room.active.length, maxPlayers: room.maxPlayers, host: host ? host.name : null
     };
   }
 
   join(who, code) {
-    code = String(code || "").toUpperCase();
+    code = typeof code === "string" ? code.toUpperCase() : "";
     const room = this.rooms.get(code);
-    if (!room || room.practice) return { error: "No room with that code. Check it and try again." };
+    if (!room || room.matched) return { error: "No room with that code. Check it and try again." };
     const already = this.find(who.key);
     if (already && already.room === room) { room.reconnect(already.player, who.send); return already; }
-    if (room.inMatch()) return { error: "That match is already under way. Ask the host to let you in for the next one." };
-    if (room.active.length >= this.opts.maxPlayers) return { error: "That room is full." };
+    if (room.inMatch()) return { error: "That match is already under way. Try again when it finishes." };
+    if (room.active.length >= room.maxPlayers) {
+      return { error: room.mode === "h2h" ? "That head-to-head already has two players." : "That room is full." };
+    }
     this.leaveCurrent(who.key);
     const p = this.seat(room, who);
-    room.syncState();
+    if (!room.maybeAutoStart()) room.syncState();
     return { room, player: p };
   }
 
@@ -408,12 +533,13 @@ class RoomManager {
     room.players.forEach(p => {
       if (p.dropTimer) clearTimeout(p.dropTimer);
       if (p.key && this.byKey.get(p.key)?.room === room) this.byKey.delete(p.key);
+      this.refund(p, room.currency);                        // anything still held goes back
       if (p.send) p.send({ type: "closed" });
     });
     this.rooms.delete(room.code);
   }
 
-  shutdown() { [...this.rooms.values()].forEach(r => this.close(r)); }
+  shutdown() { clearInterval(this.sweeper); [...this.rooms.values()].forEach(r => this.close(r)); [...this.queue.keys()].forEach(k => this.cancelSearch(k)); }
 }
 
 module.exports = { RoomManager, Room, buildRound, scoreAnswer, settle, shuffle, DEFAULTS };

@@ -1,45 +1,25 @@
 /* Cloudflare entry point.
-   - /ws      -> the Lobby Durable Object, which holds every room in memory (like the single Node instance)
+   - /ws      -> the Lobby Durable Object (worker/lobby.js), which runs every room
    - /healthz -> "ok"
-   - anything else -> the static front end in public/ (served by Workers Static Assets) */
-import { createHub } from "../server/protocol.js";
-import { RoomManager } from "../server/game.js";
+   - /play and old invite links (/?room=CODE) -> redirect to /play/
+   - anything else -> the static front end in public/ (Workers Static Assets) */
+import SANCTIONS from "../data/sanctioned-wallets.txt";
+import { setSanctionsList } from "../server/compliance.js";
+export { Lobby } from "./lobby.js";
+
+setSanctionsList(SANCTIONS);
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/ws") {
       if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket", { status: 426 });
-      const lobby = env.LOBBY.get(env.LOBBY.idFromName("main"));
-      return lobby.fetch(request);
+      return env.LOBBY.get(env.LOBBY.idFromName("main")).fetch(request);
     }
     if (url.pathname === "/healthz") return new Response("ok", { headers: { "Content-Type": "text/plain" } });
+    if (url.pathname === "/play" || (url.pathname === "/" && url.searchParams.has("room"))) {
+      return Response.redirect(new URL("/play/" + url.search, url).toString(), 302);
+    }
     return env.ASSETS.fetch(request);
   }
 };
-
-/* One instance runs the whole game, so every player shares the same rooms.
-   Sockets are accepted without hibernation on purpose: rooms, clocks and scores live in
-   memory and must stay put while anyone is connected. */
-export class Lobby {
-  constructor(state, env) {
-    this.state = state;
-    this.manager = new RoomManager();
-    this.hub = createHub(this.manager);
-  }
-
-  async fetch(request) {
-    if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket", { status: 426 });
-    const { 0: client, 1: server } = new WebSocketPair();
-    server.accept();
-    let open = true;
-    const conn = this.hub.connect(text => server.send(text), () => open);
-    server.addEventListener("message", event => {
-      if (typeof event.data === "string") conn.message(event.data);
-    });
-    const closed = () => { if (!open) return; open = false; conn.close(); };
-    server.addEventListener("close", () => { closed(); try { server.close(1000, "bye"); } catch { /* already closed */ } });
-    server.addEventListener("error", closed);
-    return new Response(null, { status: 101, webSocket: client });
-  }
-}

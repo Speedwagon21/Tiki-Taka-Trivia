@@ -1,3 +1,9 @@
 node_modules/
 .env
 *.log
+.taste-skill/
+shots/
+public/vendor/
+public/_headers
+.wrangler/
+dist/

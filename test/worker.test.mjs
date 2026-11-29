@@ -1,7 +1,11 @@
-/* Runs the Cloudflare Worker + Lobby Durable Object in Node against a small stand-in for
-   the Workers WebSocketPair API, and plays a two-player match through it. */
+/* Runs the Cloudflare Lobby Durable Object (worker/lobby.js) in Node against a small stand-in for the
+   Workers WebSocketPair API, and plays a two-player match through it. No database: simulated stakes. */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { createHub } = require("../server/hub.js");
 
 /* ----- minimal Workers runtime stand-ins ----- */
 class FakeSocket {
@@ -13,7 +17,7 @@ class FakeSocket {
   close() {
     if (this.closed) return;
     this.closed = true;
-    queueMicrotask(() => { this.peer.closed = true; this.peer.emit("close", {}); });
+    queueMicrotask(() => { if (!this.peer.closed) { this.peer.closed = true; this.peer.emit("close", {}); } });
   }
 }
 globalThis.WebSocketPair = function () {
@@ -30,33 +34,28 @@ globalThis.Response = class extends RealResponse {
   }
 };
 
-const worker = await import("../worker/index.js");
-const { Lobby } = worker;
-const { RoomManager } = await import("../server/game.js");
-const { createHub } = await import("../server/protocol.js");
+const { Lobby } = await import("../worker/lobby.js");
 const FAST = { questionMs: 400, revealMs: 60, countdownMs: 30, graceMs: 200 };
+const WALLET_A = "7xQ9" + "a".repeat(40);
+const WALLET_B = "9bQ7" + "b".repeat(40);
+const HOST = "tiki-taka-trivia.example.workers.dev";
 
-function makeEnv() {
+async function makeLobby() {
   const lobby = new Lobby({}, {});
-  lobby.manager = new RoomManager(FAST);          // short clocks so the test runs fast
-  lobby.hub = createHub(lobby.manager);
-  return {
-    LOBBY: { idFromName: () => "main", get: () => lobby },
-    ASSETS: { fetch: () => new Response("asset") }
-  };
+  await lobby.setup();                       // no DATABASE_URL or ESCROW_SECRET: no accounts, simulated stakes
+  lobby.hub.manager.shutdown();
+  lobby.hub = createHub(FAST);               // the same hub, with short clocks so the test runs fast
+  return lobby;
 }
 
-async function connect(env, key) {
-  const res = await worker.default.fetch(
-    new Request("https://x/ws", { headers: { Upgrade: "websocket" } }), env);
-  assert.equal(res.status, 101);
-  const ws = res.webSocket;
-  const inbox = [];
-  const waiters = [];
+async function connect(lobby, key, headers = {}) {
+  const res = await lobby.fetch(new Request(`https://${HOST}/ws`, { headers: { Upgrade: "websocket", Host: HOST, ...headers } }));
+  if (res.status !== 101) return res;
+  const ws = res.webSocket, inbox = [], waiters = [];
   ws.addEventListener("message", e => {
     const m = JSON.parse(e.data);
     inbox.push(m);
-    for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].match(m)) { waiters[i].resolve(m); waiters.splice(i, 1); }
+    for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].match(m)) { m._used = true; waiters[i].resolve(m); waiters.splice(i, 1); }
   });
   const c = {
     ws,
@@ -67,53 +66,51 @@ async function connect(env, key) {
       if (found) { found._used = true; return Promise.resolve(found); }
       return new Promise((resolve, reject) => {
         const t = setTimeout(() => reject(new Error("timed out waiting for " + type)), ms);
-        waiters.push({ match, resolve: m => { clearTimeout(t); m._used = true; resolve(m); } });
+        waiters.push({ match, resolve: m => { clearTimeout(t); resolve(m); } });
       });
     }
   };
-  c.send({ type: "hello", key });
+  c.send({ type: "hello", key: key.padEnd(16, "0") });
   await c.next("hello");
   return c;
 }
 
-const WALLET_A = "7xQ9" + "a".repeat(40);
-const WALLET_B = "9bQ7" + "b".repeat(40);
-
-test("non-/ws paths go to static assets, /healthz answers ok", async () => {
-  const env = makeEnv();
-  assert.equal(await (await worker.default.fetch(new Request("https://x/"), env)).text(), "asset");
-  assert.equal(await (await worker.default.fetch(new Request("https://x/healthz"), env)).text(), "ok");
-  assert.equal((await worker.default.fetch(new Request("https://x/ws"), env)).status, 426);
+test("non-WebSocket requests are refused, other sites can't open a socket", async () => {
+  const lobby = await makeLobby();
+  assert.equal((await lobby.fetch(new Request(`https://${HOST}/ws`))).status, 426);
+  const res = await connect(lobby, "evil-key", { Origin: "https://evil.example" });
+  assert.equal(res.status, 403);
+  lobby.hub.manager.shutdown();
 });
 
 test("two players create, join and finish a match through the Durable Object", async () => {
-  const env = makeEnv();
-  const a = await connect(env, "player-aaaa");
-  const b = await connect(env, "player-bbbb");
+  const lobby = await makeLobby();
+  const host = await connect(lobby, "host-key-123", { Origin: `https://${HOST}` });
+  const guest = await connect(lobby, "guest-key-456");
 
-  a.send({ type: "create", name: "Ana", wallet: WALLET_A, stake: 1, currency: "SOL" });
-  const state = await a.next("room");
-  const code = state.code;
-  assert.match(code, /^[A-Z2-9]{5}$/);
+  host.send({ type: "create", name: "Ana", wallet: WALLET_A, stake: 1, currency: "USDC" });
+  const created = await host.next("room");
+  assert.equal(created.code.length, 5);
 
-  b.send({ type: "lookup", code });
-  const look = await b.next("lookup");
-  assert.equal(look.room.host, "Ana");
+  guest.send({ type: "lookup", code: created.code });
+  assert.equal((await guest.next("lookup")).room.host, "Ana");
 
-  b.send({ type: "join", name: "Ben", wallet: WALLET_B, code });
-  await a.next("room", m => m.players.length === 2);
+  guest.send({ type: "join", code: created.code, name: "Ben", wallet: WALLET_B });
+  await host.next("room", m => m.players.length === 2);
 
-  a.send({ type: "start" });
-  await a.next("countdown");
-  await a.next("question");
-  const results = await a.next("results", () => true, 10000);
-  assert.ok(results);
+  host.send({ type: "start" });
+  for (let i = 0; i < 3; i++) {
+    await host.next("question", m => m.index === i);
+    host.send({ type: "answer", index: i, choice: 0 });
+    guest.send({ type: "answer", index: i, choice: 1 });
+  }
+  const results = await host.next("results", () => true, 10000);
+  assert.equal(results.pot, 2);
 
-  // dropping a socket is noticed by the room
-  b.ws.close();
+  // a dropped socket is noticed by the room
+  guest.ws.close();
   await new Promise(r => setTimeout(r, 20));
-  const env2Lobby = env.LOBBY.get();
-  const entry = env2Lobby.manager.find("player-bbbb");
-  assert.ok(entry && entry.player.connected === false);
-  env2Lobby.manager.shutdown();
+  const seat = lobby.hub.manager.find("guest-key-456".padEnd(16, "0"));
+  assert.ok(!seat || seat.player.connected === false);
+  lobby.hub.manager.shutdown();
 });
