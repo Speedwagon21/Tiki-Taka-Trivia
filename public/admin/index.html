@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0c0a08">
+<title>Admin · Tiki-Taka Trivia</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<header>
+  <h1><a href="/play/">Tiki-Taka <span>Admin</span></a></h1>
+  <span class="net" id="net"><i></i><span>Connecting…</span></span>
+</header>
+
+<main>
+  <!-- Shown until an admin account is signed in -->
+  <section id="signin" class="panel" hidden>
+    <h2>Sign in</h2>
+    <p class="muted" id="signinNote">Use your Tiki-Taka account. Only admin accounts can use this page.</p>
+    <form id="signinForm">
+      <label>Username <input id="username" autocomplete="username" required maxlength="20"></label>
+      <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">Sign in</button>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+      <button role="tab" data-tab="players">Players</button>
+      <button role="tab" data-tab="cashouts">Cash-outs</button>
+    </nav>
+
+    <section id="tab-overview" class="tab">
+      <div class="stats" id="stats"></div>
+      <h3>Live now</h3>
+      <div id="live" class="list"></div>
+      <button class="btn" id="refreshOverview">Refresh</button>
+    </section>
+
+    <section id="tab-players" class="tab" hidden>
+      <input id="search" type="search" placeholder="Search usernames" maxlength="20" autocomplete="off">
+      <div id="players" class="list"></div>
+    </section>
+
+    <section id="tab-player" class="tab" hidden>
+      <button class="btn link" id="backToPlayers">← All players</button>
+      <div id="player"></div>
+    </section>
+
+    <section id="tab-cashouts" class="tab" hidden>
+      <label class="inline"><input type="checkbox" id="allCashouts"> Show finished ones too</label>
+      <div id="cashouts" class="list"></div>
+    </section>
+
+    <p class="muted foot">Signed in as <b id="me"></b> · <button class="btn link" id="signout">Sign out</button></p>
+  </div>
+</main>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="admin.js"></script>
+</body>
+</html>

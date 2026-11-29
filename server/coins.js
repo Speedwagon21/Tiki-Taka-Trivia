@@ -216,6 +216,20 @@ async function createCoins(pool) {
   /* The spending limit in force now (cents a month, or null for none): a raise or removal applies once its day has passed */
   const limitNow = a => (a.spend_limit_next_at && ms(a.spend_limit_next_at) <= Date.now() ? a.spend_limit_next : a.spend_limit);
 
+  /* Account rows for the admin page; `where` is a fixed SQL condition on `a`, values go in params */
+  async function adminAccounts(where, params) {
+    const r = await pool.query(`SELECT a.id, a.username, a.gc, a.sc, a.sc_locked, a.verified, a.created_at, a.deleted_at,
+        a.paused_until, a.pause_kind, a.st_matches, a.st_wins,
+        (SELECT MAX(created_at) FROM ledger l WHERE l.account_id = a.id) AS last_seen
+      FROM accounts a WHERE ${where} ORDER BY a.id DESC LIMIT 200`, params);
+    return r.rows.map(a => ({
+      id: a.id, username: a.username, GC: Number(a.gc), SC: Number(a.sc), redeemable: Math.max(0, Number(a.sc) - Number(a.sc_locked)),
+      verified: Boolean(a.verified), joined: new Date(a.created_at).toISOString(), closed: Boolean(a.deleted_at),
+      pausedUntil: ms(a.paused_until) > Date.now() ? new Date(a.paused_until).toISOString() : null, pauseKind: a.pause_kind,
+      matches: Number(a.st_matches), wins: Number(a.st_wins), lastSeen: a.last_seen ? new Date(a.last_seen).toISOString() : null
+    }));
+  }
+
   /* Why this account can't play for coins, claim free coins or buy right now, or null */
   async function blockReason(id) {
     const a = (await pool.query("SELECT deleted_at, paused_until, pause_kind FROM accounts WHERE id = $1", [id])).rows[0];
@@ -461,6 +475,81 @@ async function createCoins(pool) {
         return r.rows[0].account_id;
       });
       onChange(accountId);
+    },
+
+    /* ----- admin (server/hub.js only lets accounts named in ADMIN_USERS call these) ----- */
+
+    /* Headline numbers for the admin page */
+    async adminOverview() {
+      const r = (await pool.query(`SELECT
+          (SELECT COUNT(*) FROM accounts WHERE deleted_at IS NULL) AS players,
+          (SELECT COUNT(*) FROM accounts WHERE deleted_at IS NULL AND created_at > now() - interval '7 days') AS new_week,
+          (SELECT COUNT(DISTINCT account_id) FROM ledger WHERE created_at > now() - interval '7 days') AS active_week,
+          (SELECT COALESCE(SUM(gc), 0) FROM accounts WHERE deleted_at IS NULL) AS gc,
+          (SELECT COALESCE(SUM(sc), 0) FROM accounts WHERE deleted_at IS NULL) AS sc,
+          (SELECT COUNT(*) FROM redemptions WHERE status = 'pending') AS pending_cashouts,
+          (SELECT COUNT(*) FROM purchases) AS purchases,
+          (SELECT COALESCE(SUM(usd_cents), 0) FROM purchases) AS revenue_cents`)).rows[0];
+      return {
+        players: Number(r.players), newThisWeek: Number(r.new_week), activeThisWeek: Number(r.active_week),
+        GC: Number(r.gc), SC: Number(r.sc), pendingCashouts: Number(r.pending_cashouts),
+        purchases: Number(r.purchases), revenueCents: Number(r.revenue_cents)
+      };
+    },
+
+    /* Every account, newest first, optionally filtered by part of the username */
+    async adminPlayers(search = "") {
+      const q = String(search || "").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20);
+      return adminAccounts("$1 = '' OR a.username LIKE '%' || $1 || '%'", [q]);
+    },
+
+    /* One account in detail: balances, recent ledger, items, purchases and cash-outs */
+    async adminPlayer(id) {
+      const [base] = await adminAccounts("a.id = $1", [Number(id)]);
+      if (!base) throw playerError("No such player.");
+      const [ledger, items, buys, cashouts] = await Promise.all([
+        pool.query("SELECT currency, delta, balance, reason, ref, created_at FROM ledger WHERE account_id = $1 ORDER BY id DESC LIMIT 40", [id]),
+        pool.query("SELECT item FROM owned_items WHERE account_id = $1 ORDER BY created_at", [id]),
+        pool.query("SELECT pack, usd_cents, created_at FROM purchases WHERE account_id = $1 ORDER BY created_at DESC LIMIT 20", [id]),
+        pool.query("SELECT id, amount, wallet, status, note, created_at FROM redemptions WHERE account_id = $1 ORDER BY id DESC LIMIT 20", [id])
+      ]);
+      return {
+        ...base,
+        ledger: ledger.rows.map(l => ({ currency: l.currency, delta: Number(l.delta), balance: Number(l.balance), reason: l.reason, ref: l.ref, at: new Date(l.created_at).toISOString() })),
+        items: items.rows.map(i => i.item),
+        purchases: buys.rows.map(b => ({ pack: b.pack, usdCents: Number(b.usd_cents), at: new Date(b.created_at).toISOString() })),
+        cashouts: cashouts.rows.map(x => ({ id: x.id, amount: Number(x.amount), wallet: x.wallet, status: x.status, note: x.note, at: new Date(x.created_at).toISOString() }))
+      };
+    },
+
+    /* Gives (positive) or takes back (negative) coins, recorded in the ledger as an admin adjustment.
+       units: whole Gold Coins, or Sweeps Coin cents. Refuses to take more than the player has. */
+    async adminAdjust(id, currency, units, note, by) {
+      if (!CURRENCIES.includes(currency)) throw playerError("Pick Gold or Sweeps Coins.");
+      if (!Number.isSafeInteger(units) || units === 0) throw playerError("Enter an amount other than zero.");
+      const reason = String(note || "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 120);
+      if (!reason) throw playerError("Say why, so the ledger shows it.");
+      const balance = await tx(client => move(client, Number(id), currency, units, "admin-adjust", `${by}: ${reason}`));
+      if (balance === null) throw playerError("The player doesn't have that many coins to take back.");
+      onChange(Number(id));
+      return balance;
+    },
+
+    async adminSetVerified(id, verified) {
+      const r = await pool.query("UPDATE accounts SET verified = $1 WHERE id = $2 RETURNING id", [Boolean(verified), Number(id)]);
+      if (!r.rows.length) throw playerError("No such player.");
+      onChange(Number(id));
+    },
+
+    /* Cash-outs waiting for review (or all recent ones) with who asked */
+    async adminCashouts(all = false) {
+      const r = await pool.query(`SELECT r.id, r.amount, r.wallet, r.status, r.note, r.country, r.created_at, a.id AS account_id, a.username, a.verified
+        FROM redemptions r JOIN accounts a ON a.id = r.account_id
+        ${all ? "" : "WHERE r.status = 'pending'"} ORDER BY r.id DESC LIMIT 100`);
+      return r.rows.map(x => ({
+        id: x.id, amount: Number(x.amount), wallet: x.wallet, status: x.status, note: x.note, country: x.country,
+        at: new Date(x.created_at).toISOString(), accountId: x.account_id, username: x.username, verified: Boolean(x.verified)
+      }));
     },
 
     /* For whoever checks identities: marks an account verified, or not */

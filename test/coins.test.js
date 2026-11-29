@@ -555,3 +555,59 @@ test("items: what a player wears and their rating show on everyone's room screen
     ana.close(); ben.close();
   } finally { await stop(); }
 });
+
+test("admin page: only ADMIN_USERS get in; adjustments go through the ledger, verify and cash-outs work", async () => {
+  process.env.ADMIN_USERS = "boss";
+  const { pool, port, stop } = await coinServer();
+  try {
+    const boss = await client(port, "admin-boss");
+    const pat = await client(port, "admin-pat");
+    pat.send({ type: "register", username: "pat", password: "password123", acceptTerms: true });
+    const patAcct = (await pat.next("account", m => m.token)).account;
+    assert.equal(patAcct.admin, false);
+
+    // A normal player is refused
+    pat.send({ type: "admin", op: "overview" });
+    assert.match((await pat.next("error", m => m.about === "admin")).message, /admins only/);
+
+    boss.send({ type: "register", username: "boss", password: "password123", acceptTerms: true });
+    assert.equal((await boss.next("account", m => m.token)).account.admin, true);
+
+    boss.send({ type: "admin", op: "overview" });
+    const ov = await boss.next("admin", m => m.op === "overview");
+    assert.equal(ov.overview.players, 2);
+    assert.equal(typeof ov.live.connections, "number");
+
+    boss.send({ type: "admin", op: "players", search: "pa" });
+    const found = (await boss.next("admin", m => m.op === "players")).players;
+    assert.deepEqual(found.map(p => p.username), ["pat"]);
+
+    // Give 500 Gold Coins and 2.5 Sweeps Coins, then take back more than there is
+    boss.send({ type: "admin", op: "adjust", id: patAcct.id, currency: "GC", amount: 500, note: "contest prize" });
+    const gave = await boss.next("admin", m => m.op === "adjust");
+    assert.equal(gave.player.GC, patAcct.GC + 500);
+    assert.equal(gave.player.ledger[0].reason, "admin-adjust");
+    assert.match(gave.player.ledger[0].ref, /^boss: contest prize/);
+    boss.send({ type: "admin", op: "adjust", id: patAcct.id, currency: "SC", amount: 2.5, note: "apology" });
+    assert.equal((await boss.next("admin", m => m.op === "adjust")).player.SC, patAcct.SC + 250);
+    boss.send({ type: "admin", op: "adjust", id: patAcct.id, currency: "GC", amount: -99999999, note: "x" });
+    assert.match((await boss.next("error", m => m.about === "admin")).message, /between/);
+    boss.send({ type: "admin", op: "adjust", id: patAcct.id, currency: "GC", amount: -9999999, note: "too much" });
+    assert.match((await boss.next("error", m => m.about === "admin")).message, /doesn't have that many/);
+    boss.send({ type: "admin", op: "adjust", id: patAcct.id, currency: "GC", amount: 5, note: "" });
+    assert.match((await boss.next("error", m => m.about === "admin")).message, /Say why/);
+    await ledgerMatches(pool);             // every balance still matches its ledger
+
+    // The player sees the new balance live
+    await pat.next("account", m => m.account && m.account.GC === patAcct.GC + 500);
+
+    boss.send({ type: "admin", op: "verify", id: patAcct.id, verified: true });
+    assert.equal((await boss.next("admin", m => m.op === "verify")).player.verified, true);
+
+    boss.send({ type: "admin", op: "cashouts" });
+    assert.deepEqual((await boss.next("admin", m => m.op === "cashouts")).cashouts, []);
+    boss.send({ type: "admin", op: "resolve", id: 999, status: "paid", note: "sig" });
+    assert.match((await boss.next("error", m => m.about === "admin")).message, /no longer waiting/);
+    boss.close(); pat.close();
+  } finally { delete process.env.ADMIN_USERS; await stop(); }
+});

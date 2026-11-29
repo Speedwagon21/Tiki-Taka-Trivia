@@ -87,6 +87,10 @@ npm test           # game rules plus multiplayer over real WebSockets
 
 To try it alone, open two browser windows (or one normal and one private). Create a room in one and join with the code in the other, or press "Find an opponent" at the same stake in both.
 
+## Admin page
+
+`/admin/` is for running the game from a phone or laptop: headline numbers and live rooms, every player with their balances and coin history, giving or taking back Gold and Sweeps Coins (each change is a ledger row with who did it and why), marking players identity-verified, and reviewing cash-outs. Only accounts listed in `ADMIN_USERS` (comma-separated usernames; in `wrangler.jsonc` on Cloudflare) can use it, and it needs `DATABASE_URL`. It signs in with the same account as the game.
+
 ## Layout
 
 ```
@@ -99,6 +103,7 @@ scripts/redemptions.js  reviewing cash-outs and marking identities checked
 server/questions.js  question bank (server-only)
 public/index.html    the landing page (built with the design-taste-frontend skill)
 public/play/         the game itself (index.html, script.js, style.css), at /play/
+public/admin/        the admin page, at /admin/
 public/assets/       the landing page's design kit (MIT, see LICENSE-tasteskill.txt), photos and game captures
 test/                node:test suites
 worker/              Cloudflare host: the Worker (index.js) and the Lobby Durable Object (lobby.js)
