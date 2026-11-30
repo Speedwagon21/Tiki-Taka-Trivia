@@ -97,7 +97,7 @@ To try it alone, open two browser windows (or one normal and one private). Creat
 
 ## Admin page
 
-`/admin/` is for running the game from a phone or laptop: headline numbers and live rooms, every player with their balances and coin history, giving or taking back Gold and Sweeps Coins (each change is a ledger row with who did it and why), marking players identity-verified, and reviewing cash-outs. Only accounts listed in `ADMIN_USERS` (comma-separated usernames; in `wrangler.jsonc` on Cloudflare) can use it, and it needs `DATABASE_URL`. It signs in with the same account as the game.
+`/admin/` is for running the game from a phone or laptop: headline numbers and live rooms, every player with their balances and coin history, giving or taking back Gold and Sweeps Coins (each change is a ledger row with who did it and why), marking players identity-verified, and reviewing cash-outs. Only accounts listed in `ADMIN_USERS` (comma-separated usernames; in `wrangler.jsonc` on Cloudflare) can use it, and it needs `DATABASE_URL`. It signs in with the same account as the game. To add an admin, have them sign up in the game first, then add their username: nobody can sign up under a name already in `ADMIN_USERS`, so a closed admin account's name can't be taken over.
 
 ## Layout
 

@@ -261,6 +261,8 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           if (!slot || now - slot.start > 60000) authTries.set(id, { start: now, count: 1 });
           else if (++slot.count > 10) return send({ type: "error", message: "Too many tries. Wait a minute and try again.", about: "auth" });
           const name = String(msg.username || "").toLowerCase().slice(0, 40), fails = failedLogins.get(name);
+          // An admin name can never be signed up afresh (say after that account is closed): that would hand over the admin page
+          if (msg.type === "register" && adminUsers().has(name)) return send({ type: "error", message: "That username is taken.", about: "auth" });
           if (msg.type === "login" && fails && now - fails.start < LOCK_MS && fails.count >= LOCK_TRIES) {
             return send({ type: "error", message: "Too many wrong passwords for this account. Try again in 15 minutes.", about: "auth" });
           }

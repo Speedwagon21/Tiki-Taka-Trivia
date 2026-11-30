@@ -558,7 +558,7 @@ test("items: what a player wears and their rating show on everyone's room screen
 
 test("admin page: only ADMIN_USERS get in; adjustments go through the ledger, verify and cash-outs work", async () => {
   process.env.ADMIN_USERS = "boss";
-  const { pool, port, stop } = await coinServer();
+  const { pool, coins, port, stop } = await coinServer();
   try {
     const boss = await client(port, "admin-boss");
     const pat = await client(port, "admin-pat");
@@ -570,7 +570,9 @@ test("admin page: only ADMIN_USERS get in; adjustments go through the ledger, ve
     pat.send({ type: "admin", op: "overview" });
     assert.match((await pat.next("error", m => m.about === "admin")).message, /admins only/);
 
-    boss.send({ type: "register", username: "boss", password: "password123", acceptTerms: true });
+    // An admin signs up first and is named in ADMIN_USERS afterwards (the game refuses new sign-ups under admin names)
+    await coins.register("boss", "password123", true);
+    boss.send({ type: "login", username: "boss", password: "password123" });
     assert.equal((await boss.next("account", m => m.token)).account.admin, true);
 
     boss.send({ type: "admin", op: "overview" });
@@ -672,4 +674,21 @@ test("question reports: a real question and reason are saved; made-up ones and f
     assert.ok(rows.every(r => r.question === id && ["wrong", "unclear"].includes(r.reason)));
     c.close();
   } finally { await stop(); }
+});
+
+test("admin page: an admin username can't be signed up by someone else, even after that account is closed", async () => {
+  const saved = process.env.ADMIN_USERS;
+  process.env.ADMIN_USERS = "boss";
+  const { port, stop } = await coinServer();
+  try {
+    const c = await client(port, "admin-squatter");
+    c.send({ type: "register", username: "Boss", password: "password123", acceptTerms: true });
+    assert.match((await c.next("error", m => m.about === "auth")).message, /taken/);
+    c.send({ type: "admin", op: "overview" });
+    assert.match((await c.next("error", m => m.about === "admin")).message, /admins only/);
+    c.close();
+  } finally {
+    if (saved === undefined) delete process.env.ADMIN_USERS; else process.env.ADMIN_USERS = saved;
+    await stop();
+  }
 });
