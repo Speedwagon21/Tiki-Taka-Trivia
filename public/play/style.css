@@ -589,3 +589,13 @@ header { padding-top: calc(16px + env(safe-area-inset-top)); }
   /* Store: more per row */
   .item-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 }
+
+/* The match's questions on the results screen, with a report option */
+.match-qs { margin: 0 0 18px; }
+.match-qs summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+.match-qs ol { padding-left: 20px; display: grid; gap: 10px; margin-top: 8px; }
+.match-qs li { font-size: .9rem; line-height: 1.5; }
+.mq-text strong { color: var(--green); font-weight: 600; }
+.mq-report { display: inline-block; margin-left: 6px; }
+.mq-report summary { display: inline; font-size: .8rem; text-decoration: underline; }
+.mq-report[open] { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }

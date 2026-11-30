@@ -109,6 +109,13 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_avatar TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_frame TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_color TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_card TEXT;
+CREATE TABLE IF NOT EXISTS question_reports (
+  id SERIAL PRIMARY KEY,
+  question TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  account_id INTEGER REFERENCES accounts(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_celebration TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS st_matches INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS st_wins INTEGER NOT NULL DEFAULT 0;
@@ -332,6 +339,11 @@ async function createCoins(pool) {
           [p.won ? 1 : 0, p.asked, p.correct, p.correctMs, p.account]);
         onChange(p.account);
       }
+    },
+
+    /* A player flags a question as wrong, unclear or out of date (scripts/reports.js lists them) */
+    async reportQuestion(questionId, reason, accountId) {
+      await pool.query("INSERT INTO question_reports (question, reason, account_id) VALUES ($1, $2, $3)", [questionId, reason, accountId || null]);
     },
 
     async acceptTerms(id) {

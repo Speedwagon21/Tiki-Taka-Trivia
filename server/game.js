@@ -53,6 +53,7 @@ function buildRound(avoid = new Set(), rand = Math.random) {
       q: pick.q,
       a: answers.map(x => x.text),
       correct: answers.findIndex(x => x.ok),
+      league: pick.league,
       tier: { name: tier.name, cls: tier.cls, level }
     };
   });
@@ -294,6 +295,7 @@ class Room {
       id: item.id,
       q: item.q,
       a: item.a,
+      league: item.league,
       tier: item.tier,
       durationMs: this.opts.questionMs,
       timeLeftMs: Math.max(0, this.opts.questionMs - (Date.now() - this.qStartedAt)),

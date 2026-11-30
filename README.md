@@ -33,6 +33,14 @@ Set `DATABASE_URL` to a Postgres database to switch on accounts and coin games. 
 
 Tests run on an in-memory Postgres. To run the coin tests on a real one: `TEST_DATABASE_URL=postgres://... node --test --test-concurrency=1 test/coins.test.js` (it drops the coin tables first).
 
+## Questions
+
+There are 348 questions: 48 general ones in `server/questions.js`, plus 60 for each of the top five leagues in `server/questions/` (Premier League, La Liga, Serie A, Bundesliga, Ligue 1), split evenly between Easy, Medium and Hard. Each match draws one Easy, one Medium and one Hard question, avoiding questions the player has seen recently. The question badge shows the league.
+
+- **Adding a question:** add `[question, [four answers], index of the right one]` to a league file. The tests check every question.
+- **Ids:** a question's id comes from its wording, so editing the wording gives it a new id.
+- **Reports:** players can report a question from the results screen (wrong answer, unclear, or out of date). To see them, most-reported first, run `DATABASE_URL=... node scripts/reports.js`.
+
 ## Gold Coin items
 
 Gold Coins buy things everyone in a room sees. None of them help anyone win.

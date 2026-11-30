@@ -9,6 +9,8 @@ const { RoomManager } = require("./game");
 const { createEscrow } = require("./escrow");
 const { createCoins, REDEEM_MIN } = require("./coins");
 const { countryOf, regionAllowed, isSanctioned } = require("./compliance");
+const { byId: questionById } = require("./questions");
+const REPORT_REASONS = ["wrong", "unclear", "outdated"];
 
 const PUBLIC_DIR = path.join(__dirname, "..", "public");
 const WEB3_BUNDLE = path.join(__dirname, "..", "node_modules", "@solana", "web3.js", "lib", "index.iife.min.js");
@@ -150,6 +152,7 @@ function createServer(gameOpts = {}, limits = {}, escrow = null, coins = null) {
       if (ip) perIp.get(ip) > 1 ? perIp.set(ip, perIp.get(ip) - 1) : (perIp.delete(ip), lookups.delete(ip));
     });
     let key = null, account = null;     // account: the signed-in account's id
+    let reports = 0;                     // question reports sent on this connection
     ws.isAlive = true;
     ws.on("pong", () => { ws.isAlive = true; });
     const send = msg => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); };
@@ -315,6 +318,14 @@ function createServer(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           looks.set(account, look);
           if (entry) { entry.player.look = look; entry.room.syncState(); }     // the room sees the change at once
           return send({ type: msg.type === "buyItem" ? "itemBought" : "equipped", item: msg.item ?? null });
+        }
+        case "report": {          // flag a question; anyone may, a few times per connection
+          if (!questionById.has(msg.id) || !REPORT_REASONS.includes(msg.reason)) return;
+          reports = (reports || 0) + 1;
+          if (reports > 10) return send({ type: "error", message: "That's plenty of reports for now. Thanks!", about: "report" });
+          if (coins) await coins.reportQuestion(msg.id, msg.reason, account);
+          else console.log("QUESTION REPORT", msg.id, msg.reason);
+          return send({ type: "reported", id: msg.id });
         }
         case "acceptTerms":
           if (!coins || !account) return;
