@@ -12,7 +12,7 @@ async function freshPool() {
   if (process.env.TEST_DATABASE_URL) {
     const { Pool } = require("pg");
     const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
-    await pool.query("DROP TABLE IF EXISTS owned_items, consents, redemptions, purchases, ledger, sessions, accounts, meta");
+    await pool.query("DROP TABLE IF EXISTS question_reports, owned_items, consents, redemptions, purchases, ledger, sessions, accounts, meta");
     return pool;
   }
   const { newDb } = require("pg-mem");
@@ -647,4 +647,29 @@ test("security: guessing one account's password from many addresses still locks 
     if (saved === undefined) delete process.env.TRUST_PROXY; else process.env.TRUST_PROXY = saved;
     await stop();
   }
+});
+
+test("question reports: a real question and reason are saved; made-up ones and floods are refused", async () => {
+  const { pool, port, stop } = await coinServer();
+  try {
+    const { TIERS } = require("../server/questions");
+    const id = TIERS[1].questions[60].id;
+    const c = await client(port, "reporter");
+    c.send({ type: "report", id, reason: "wrong" });
+    assert.equal((await c.next("reported")).id, id);
+    c.send({ type: "report", id: "easy-nothere", reason: "wrong" });
+    c.send({ type: "report", id, reason: "<script>" });
+    for (let i = 0; i < 12; i++) c.send({ type: "report", id, reason: "unclear" });
+    assert.match((await c.next("error", m => m.about === "report")).message, /plenty of reports/);
+    let rows = [];
+    for (let i = 0; i < 50 && rows.length < 10; i++) {          // the writes finish after the replies
+      rows = (await pool.query("SELECT question, reason FROM question_reports")).rows;
+      await new Promise(r => setTimeout(r, 40));
+    }
+    await new Promise(r => setTimeout(r, 200));
+    rows = (await pool.query("SELECT question, reason FROM question_reports")).rows;
+    assert.equal(rows.length, 10, "ten per connection at most, none for a made-up id or reason");
+    assert.ok(rows.every(r => r.question === id && ["wrong", "unclear"].includes(r.reason)));
+    c.close();
+  } finally { await stop(); }
 });

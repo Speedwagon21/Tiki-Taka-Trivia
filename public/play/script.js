@@ -740,7 +740,9 @@ function onQuestion(m) {
 
   $("counter").textContent = `Question ${m.index + 1} of ${m.total}`;
   $("badge").className = "badge " + m.tier.cls;
-  $("badgeText").textContent = m.tier.name;
+  $("badgeText").textContent = m.league && m.league !== "General" ? `${m.tier.name} · ${m.league}` : m.tier.name;
+  if (!app.matchQs || m.index === 0) app.matchQs = [];
+  if (!app.matchQs.some(x => x.id === m.id)) app.matchQs.push({ id: m.id, q: m.q, a: m.a });
   [...$("pips").children].forEach((p, i) => p.classList.toggle("on", i <= m.tier.level));
   const qEl = $("question");
   qEl.textContent = m.q;
@@ -824,6 +826,8 @@ function onReveal(m) {
   const buttons = [...document.querySelectorAll(".ans")];
   buttons.forEach(b => { b.disabled = true; });
   if (buttons[m.correct]) buttons[m.correct].classList.add("right");
+  const asked = app.matchQs && app.matchQs.find(x => x.id === (app.q && app.q.id));
+  if (asked) asked.answer = asked.a[m.correct];
   const mine = m.picks[app.room.you];
   const fb = $("feedback");
   if (mine && mine.choice === m.correct) {
@@ -899,6 +903,7 @@ function onResults(m) {
   renderResultActions();
   show("results");
   const winners = m.outcome === "refund" ? [] : m.standings.filter(s => m.winnerIds.includes(s.id));
+  renderMatchQuestions();
   $("winnerCards").replaceChildren(...winners.slice(0, 2).map(s => cardFor(s, "big")));
   const showOff = winners.find(s => itemOf(s.look && s.look.celebration));
   if (showOff) celebrate(itemOf(showOff.look.celebration).value, showOff.name);
@@ -1438,6 +1443,21 @@ function cardFor(p, extra = "") {
     el("span", { className: "pc-face", ariaHidden: "true" }, (p.name[0] || "?").toUpperCase()),
     el("span", { className: "pc-name" }, p.name),
     el("span", { className: "pc-stats" }, stat("ACC", st.acc), stat("SPD", st.spd), stat("WIN", st.win), stat("MP", st.mp)));
+}
+
+/* The results screen lists the match's questions, each with a way to report it */
+const REPORT_LABELS = { wrong: "Wrong answer", unclear: "Unclear question", outdated: "Out of date" };
+function renderMatchQuestions() {
+  const list = app.matchQs || [];
+  $("matchQs").hidden = !list.length;
+  $("matchQList").replaceChildren(...list.map(x => el("li", {},
+    el("span", { className: "mq-text" }, x.q, x.answer ? el("strong", {}, ` ${x.answer}`) : null),
+    x.reported ? el("span", { className: "tag" }, "Reported, thanks")
+      : el("details", { className: "mq-report" }, el("summary", {}, "Report"),
+        ...Object.entries(REPORT_LABELS).map(([reason, label]) => el("button", {
+          className: "btn small ghost", type: "button",
+          onclick: () => { x.reported = true; send({ type: "report", id: x.id, reason }); renderMatchQuestions(); }
+        }, label))))));
 }
 
 /* Home screen side panel on a computer: your card and coins, or an invitation to sign in */
