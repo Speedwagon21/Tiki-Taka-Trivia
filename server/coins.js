@@ -109,6 +109,13 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_avatar TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_frame TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_color TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_card TEXT;
+CREATE TABLE IF NOT EXISTS question_reports (
+  id SERIAL PRIMARY KEY,
+  question TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  account_id INTEGER REFERENCES accounts(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS look_celebration TEXT;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS st_matches INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS st_wins INTEGER NOT NULL DEFAULT 0;
@@ -348,6 +355,11 @@ async function createCoins(pool) {
       }
     },
 
+    /* A player flags a question as wrong, unclear or out of date (scripts/reports.js lists them) */
+    async reportQuestion(questionId, reason, accountId) {
+      await pool.query("INSERT INTO question_reports (question, reason, account_id) VALUES ($1, $2, $3)", [questionId, reason, accountId || null]);
+    },
+
     async acceptTerms(id) {
       await pool.query("INSERT INTO consents (account_id, kind, version) VALUES ($1, 'terms', $2)", [id, TERMS_VERSION]);
       onChange(id);
@@ -369,7 +381,7 @@ async function createCoins(pool) {
 
     /* A break or self-exclusion. It can be made longer, never shorter. */
     async pause(id, choice) {
-      const p = PAUSES[choice];
+      const p = Object.hasOwn(PAUSES, choice) && PAUSES[choice];
       if (!p) throw playerError("Pick how long to stop for.");
       const until = new Date(Date.now() + p.days * 864e5);
       await tx(async client => {
@@ -382,7 +394,7 @@ async function createCoins(pool) {
 
     /* Why a pack can't be bought now (paused, terms, the welcome offer, the spending limit), or null */
     async checkPurchase(id, packId) {
-      const pack = PACKS[packId];
+      const pack = Object.hasOwn(PACKS, packId) && PACKS[packId];
       if (!pack) return "There is no such pack.";
       const block = await blockReason(id);
       if (block) return block;
@@ -576,7 +588,7 @@ async function createCoins(pool) {
 
     /* Credits a Gold Coin pack once its SOL payment is confirmed. A signature only ever buys one pack. */
     async creditPack(id, packId, signature) {
-      const pack = PACKS[packId];
+      const pack = Object.hasOwn(PACKS, packId) && PACKS[packId];
       if (!pack) throw playerError("There is no such pack.");
       await tx(async client => {
         // Locking the account makes two payments at once count as a first purchase only once
@@ -595,7 +607,7 @@ async function createCoins(pool) {
 
     /* Whether this account may still buy a pack (the welcome offer only before any other purchase) */
     async mayBuy(id, packId) {
-      const pack = PACKS[packId];
+      const pack = Object.hasOwn(PACKS, packId) && PACKS[packId];
       if (!pack) return false;
       if (!pack.firstOnly) return true;
       return Number((await pool.query("SELECT COUNT(*) AS n FROM purchases WHERE account_id = $1", [id])).rows[0].n) === 0;

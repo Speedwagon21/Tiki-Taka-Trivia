@@ -12,7 +12,7 @@ async function freshPool() {
   if (process.env.TEST_DATABASE_URL) {
     const { Pool } = require("pg");
     const pool = new Pool({ connectionString: process.env.TEST_DATABASE_URL });
-    await pool.query("DROP TABLE IF EXISTS owned_items, consents, redemptions, purchases, ledger, sessions, accounts, meta");
+    await pool.query("DROP TABLE IF EXISTS question_reports, owned_items, consents, redemptions, purchases, ledger, sessions, accounts, meta");
     return pool;
   }
   const { newDb } = require("pg-mem");
@@ -558,7 +558,7 @@ test("items: what a player wears and their rating show on everyone's room screen
 
 test("admin page: only ADMIN_USERS get in; adjustments go through the ledger, verify and cash-outs work", async () => {
   process.env.ADMIN_USERS = "boss";
-  const { pool, port, stop } = await coinServer();
+  const { pool, coins, port, stop } = await coinServer();
   try {
     const boss = await client(port, "admin-boss");
     const pat = await client(port, "admin-pat");
@@ -570,7 +570,9 @@ test("admin page: only ADMIN_USERS get in; adjustments go through the ledger, ve
     pat.send({ type: "admin", op: "overview" });
     assert.match((await pat.next("error", m => m.about === "admin")).message, /admins only/);
 
-    boss.send({ type: "register", username: "boss", password: "password123", acceptTerms: true });
+    // An admin signs up first and is named in ADMIN_USERS afterwards (the game refuses new sign-ups under admin names)
+    await coins.register("boss", "password123", true);
+    boss.send({ type: "login", username: "boss", password: "password123" });
     assert.equal((await boss.next("account", m => m.token)).account.admin, true);
 
     boss.send({ type: "admin", op: "overview" });
@@ -616,4 +618,77 @@ test("admin page: only ADMIN_USERS get in; adjustments go through the ledger, ve
     assert.match((await boss.next("error", m => m.about === "admin")).message, /no longer waiting/);
     boss.close(); pat.close();
   } finally { delete process.env.ADMIN_USERS; await stop(); }
+});
+
+test("security: guessing one account's password from many addresses still locks it after 20 tries", async () => {
+  const saved = process.env.TRUST_PROXY;
+  process.env.TRUST_PROXY = "1";
+  const { port, stop } = await coinServer();
+  try {
+    const owner = await client(port, "lock-owner");
+    owner.send({ type: "register", username: "target", password: "password123", acceptTerms: true });
+    await owner.next("account", m => m.token);
+    // 4 tries from each of 6 addresses: no address hits its own limit of 10
+    let last;
+    for (let i = 0; i < 6; i++) {
+      const ws = new WebSocket(`ws://localhost:${port}/ws`, { headers: { "cf-connecting-ip": `203.0.113.${i + 1}` } });
+      await new Promise(r => ws.on("open", r));
+      const inbox = [];
+      ws.on("message", raw => inbox.push(JSON.parse(raw)));
+      ws.send(JSON.stringify({ type: "hello", key: `lock-guess-${i}`.padEnd(16, "0") }));
+      for (let j = 0; j < 4; j++) ws.send(JSON.stringify({ type: "login", username: "target", password: "wrong" + j }));
+      for (let t = 0; t < 100 && inbox.filter(m => m.type === "error").length < 4; t++) await new Promise(r => setTimeout(r, 20));
+      last = inbox.filter(m => m.type === "error").pop();
+      ws.close();
+    }
+    assert.match(last.message, /Too many wrong passwords for this account/);
+    owner.send({ type: "login", username: "target", password: "password123" });
+    assert.match((await owner.next("error", m => m.about === "auth")).message, /Too many wrong passwords/, "even the right password waits out the lock");
+    owner.close();
+  } finally {
+    if (saved === undefined) delete process.env.TRUST_PROXY; else process.env.TRUST_PROXY = saved;
+    await stop();
+  }
+});
+
+test("question reports: a real question and reason are saved; made-up ones and floods are refused", async () => {
+  const { pool, port, stop } = await coinServer();
+  try {
+    const { TIERS } = require("../server/questions");
+    const id = TIERS[1].questions[60].id;
+    const c = await client(port, "reporter");
+    c.send({ type: "report", id, reason: "wrong" });
+    assert.equal((await c.next("reported")).id, id);
+    c.send({ type: "report", id: "easy-nothere", reason: "wrong" });
+    c.send({ type: "report", id, reason: "<script>" });
+    for (let i = 0; i < 12; i++) c.send({ type: "report", id, reason: "unclear" });
+    assert.match((await c.next("error", m => m.about === "report")).message, /plenty of reports/);
+    let rows = [];
+    for (let i = 0; i < 50 && rows.length < 10; i++) {          // the writes finish after the replies
+      rows = (await pool.query("SELECT question, reason FROM question_reports")).rows;
+      await new Promise(r => setTimeout(r, 40));
+    }
+    await new Promise(r => setTimeout(r, 200));
+    rows = (await pool.query("SELECT question, reason FROM question_reports")).rows;
+    assert.equal(rows.length, 10, "ten per connection at most, none for a made-up id or reason");
+    assert.ok(rows.every(r => r.question === id && ["wrong", "unclear"].includes(r.reason)));
+    c.close();
+  } finally { await stop(); }
+});
+
+test("admin page: an admin username can't be signed up by someone else, even after that account is closed", async () => {
+  const saved = process.env.ADMIN_USERS;
+  process.env.ADMIN_USERS = "boss";
+  const { port, stop } = await coinServer();
+  try {
+    const c = await client(port, "admin-squatter");
+    c.send({ type: "register", username: "Boss", password: "password123", acceptTerms: true });
+    assert.match((await c.next("error", m => m.about === "auth")).message, /taken/);
+    c.send({ type: "admin", op: "overview" });
+    assert.match((await c.next("error", m => m.about === "admin")).message, /admins only/);
+    c.close();
+  } finally {
+    if (saved === undefined) delete process.env.ADMIN_USERS; else process.env.ADMIN_USERS = saved;
+    await stop();
+  }
 });

@@ -6,6 +6,8 @@
 const { RoomManager } = require("./game");
 const { REDEEM_MIN } = require("./coins");
 const { countryOf, regionAllowed, isSanctioned } = require("./compliance");
+const { byId: questionById } = require("./questions");
+const REPORT_REASONS = ["wrong", "unclear", "outdated"];
 
 const OPEN = 1;                       // WebSocket readyState for an open socket, the same in `ws` and browsers
 
@@ -69,6 +71,10 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
   });
   if (coins) coins.onChange = id => { pushAccount(id).catch(err => console.error("account push failed:", err)); };
   const authTries = new Map();          // address (or socket) -> { start, count }
+  /* Wrong passwords per username, so guessing from many addresses still stops. 20 in 15 minutes locks that
+     name for the rest of the window (someone could lock a player out for 15 minutes; that's the trade). */
+  const failedLogins = new Map();       // lowercase username -> { start, count }
+  const LOCK_TRIES = 20, LOCK_MS = 15 * 60 * 1000;
   const perIp = new Map();              // address -> open sockets
   const lookups = new Map();            // address (or socket) -> { start, count }
   const liveByKey = new Map();          // client key -> the socket currently using it
@@ -105,6 +111,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
       if (ip) perIp.get(ip) > 1 ? perIp.set(ip, perIp.get(ip) - 1) : (perIp.delete(ip), lookups.delete(ip));
     });
     let key = null, account = null;     // account: the signed-in account's id
+    let reports = 0;                     // question reports sent on this connection
     let admin = null;                   // the account's username when it is named in ADMIN_USERS
     ws.isAlive = true;
     ws.on("pong", () => { ws.isAlive = true; });
@@ -253,11 +260,23 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           const id = ip || ws, slot = authTries.get(id);      // slows down password guessing
           if (!slot || now - slot.start > 60000) authTries.set(id, { start: now, count: 1 });
           else if (++slot.count > 10) return send({ type: "error", message: "Too many tries. Wait a minute and try again.", about: "auth" });
+          const name = String(msg.username || "").toLowerCase().slice(0, 40), fails = failedLogins.get(name);
+          // An admin name can never be signed up afresh (say after that account is closed): that would hand over the admin page
+          if (msg.type === "register" && adminUsers().has(name)) return send({ type: "error", message: "That username is taken.", about: "auth" });
+          if (msg.type === "login" && fails && now - fails.start < LOCK_MS && fails.count >= LOCK_TRIES) {
+            return send({ type: "error", message: "Too many wrong passwords for this account. Try again in 15 minutes.", about: "auth" });
+          }
           try {
             const r = msg.type === "register" ? await coins.register(msg.username, msg.password, msg.acceptTerms === true) : await coins.login(msg.username, msg.password);
+            failedLogins.delete(name);
             return signIn(r.account.id, r.token);
           } catch (err) {
             if (!err.userMessage) throw err;
+            if (msg.type === "login") {
+              if (failedLogins.size > 50000) failedLogins.clear();      // bounded memory under a flood of made-up names
+              const f = failedLogins.get(name);      // read again: guesses sent together all finish here
+              if (!f || Date.now() - f.start >= LOCK_MS) failedLogins.set(name, { start: Date.now(), count: 1 }); else f.count++;
+            }
             return send({ type: "error", message: err.userMessage, about: "auth" });
           }
         }
@@ -301,6 +320,14 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           if (entry) { entry.player.look = look; entry.room.syncState(); }     // the room sees the change at once
           return send({ type: msg.type === "buyItem" ? "itemBought" : "equipped", item: msg.item ?? null });
         }
+        case "report": {          // flag a question; anyone may, a few times per connection
+          if (!questionById.has(msg.id) || !REPORT_REASONS.includes(msg.reason)) return;
+          reports = (reports || 0) + 1;
+          if (reports > 10) return send({ type: "error", message: "That's plenty of reports for now. Thanks!", about: "report" });
+          if (coins) await coins.reportQuestion(msg.id, msg.reason, account);
+          else console.log("QUESTION REPORT", msg.id, msg.reason);
+          return send({ type: "reported", id: msg.id });
+        }
         case "acceptTerms":
           if (!coins || !account) return;
           await coins.acceptTerms(account);
@@ -342,7 +369,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
         }
         case "buy": {             // a Gold Coin pack, paid in SOL through the escrow
           if (!coins || !escrow || !account) return;
-          const pack = coins.packs[msg.pack];
+          const pack = Object.hasOwn(coins.packs, msg.pack) && coins.packs[msg.pack];
           if (!pack) return;
           if (!regionAllowed(country)) return send({ type: "error", message: "Coin packs aren't available where you are.", about: "store" });
           const why = await coins.checkPurchase(account, msg.pack);
@@ -366,7 +393,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           if (!escrow) return;
           let lamports = null;
           if (msg.pack !== undefined) {
-            const pack = account && coins && coins.packs[msg.pack];
+            const pack = account && coins && Object.hasOwn(coins.packs, msg.pack) && coins.packs[msg.pack];
             if (pack && !regionAllowed(country)) return send({ type: "error", message: "Coin packs aren't available where you are.", about: "intent" });
             const why = pack && await coins.checkPurchase(account, msg.pack);
             if (why) return send({ type: "error", message: why, about: "intent" });

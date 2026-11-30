@@ -59,7 +59,27 @@ const TIERS = [
   ]}
 ];
 
-// Stable ids so we can avoid repeats across matches (e.g. "medium-4")
-TIERS.forEach(tier => tier.questions.forEach((item, i) => { item.id = `${tier.cls}-${i}`; }));
+// The top five leagues, one file each in questions/ ([question, answers, right index] per entry)
+const LEAGUES = {
+  "Premier League": require("./questions/premier-league"),
+  "La Liga": require("./questions/la-liga"),
+  "Serie A": require("./questions/serie-a"),
+  "Bundesliga": require("./questions/bundesliga"),
+  "Ligue 1": require("./questions/ligue-1")
+};
+TIERS.forEach(tier => {
+  tier.questions.forEach(item => { item.league = "General"; });
+  for (const [league, sets] of Object.entries(LEAGUES)) {
+    for (const [q, a, correct] of sets[tier.cls]) tier.questions.push({ q, a, correct, league });
+  }
+});
 
-module.exports = { TIERS };
+// Ids come from the question's wording, so they stay the same when questions are added or reordered;
+// they let a player avoid repeats and let reports point at one question
+const crypto = require("crypto");
+TIERS.forEach(tier => tier.questions.forEach(item => {
+  item.id = `${tier.cls}-${crypto.createHash("sha1").update(item.q).digest("hex").slice(0, 8)}`;
+}));
+const byId = new Map(TIERS.flatMap(tier => tier.questions.map(item => [item.id, item])));
+
+module.exports = { TIERS, byId };

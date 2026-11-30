@@ -77,3 +77,19 @@ test("settle: everyone level means everyone is refunded", () => {
   assert.deepEqual(r.winnerIds, []);
   assert.deepEqual(r.standings.map(s => [s.payout, s.net]), [[0.5, 0], [0.5, 0]]);
 });
+
+test("question bank: the top five leagues, every question well formed, ids unique and stable", () => {
+  const { TIERS, byId } = require("../server/questions");
+  const all = TIERS.flatMap(t => t.questions);
+  for (const league of ["Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1"]) {
+    for (const t of TIERS) assert.ok(t.questions.filter(x => x.league === league).length >= 20, `${league} ${t.name}`);
+  }
+  for (const x of all) {
+    assert.equal(x.a.length, 4, x.q);
+    assert.equal(new Set(x.a.map(s => s.toLowerCase())).size, 4, `repeated answer: ${x.q}`);
+    assert.ok(Number.isInteger(x.correct) && x.correct >= 0 && x.correct < 4, x.q);
+    assert.ok(x.id.length < 20, "ids fit what the server accepts from a player's recent list");
+  }
+  assert.equal(new Set(all.map(x => x.q.toLowerCase())).size, all.length, "no question appears twice");
+  assert.equal(byId.size, all.length, "every id is unique");
+});
