@@ -28,5 +28,11 @@
     // Accounts that can use the admin page at /admin/ (comma-separated usernames)
     "ADMIN_USERS": "sandisokani,sandy"
   },
+  // Branch previews (Workers Builds runs `wrangler preview` for every branch but main). A preview inherits
+  // nothing from production: no DATABASE_URL secret, so no accounts or coins, and its own Lobby, so its own rooms.
+  "previews": {
+    "vars": { "TRUST_PROXY": "1", "ADMIN_USERS": "" },
+    "durable_objects": { "bindings": [{ "name": "LOBBY", "class_name": "Lobby" }] }
+  },
   "observability": { "enabled": true }
 }
