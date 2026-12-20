@@ -95,7 +95,7 @@ function createServer(gameOpts = {}, limits = {}, escrow = null, coins = null) {
 if (require.main === module) {
   const port = Number(process.env.PORT) || 3000;
   // ESCROW_SECRET: the escrow wallet's secret key as a JSON array. Unset means simulated stakes.
-  const escrow = process.env.ESCROW_SECRET ? createEscrow({ secret: process.env.ESCROW_SECRET, rpcUrl: process.env.SOLANA_RPC }) : null;
+  const escrow = process.env.ESCROW_SECRET ? createEscrow({ secret: process.env.ESCROW_SECRET, rpcUrl: process.env.SOLANA_RPC, usdcMint: process.env.USDC_MINT || undefined }) : null;
   console.log(escrow ? `Escrow wallet ${escrow.address} on ${escrow.rpcUrl}` : "No ESCROW_SECRET set: all stakes are simulated");
   // DATABASE_URL: the Postgres database for accounts and coins. Unset means no accounts and no coin games.
   (async () => {

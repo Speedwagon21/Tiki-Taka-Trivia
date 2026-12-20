@@ -421,7 +421,7 @@ function fakeEscrow() {
       const i = intents.get(ref);
       if (!i || i.owner !== owner || !signature.startsWith("ok:")) throw Object.assign(new Error("no"), { userMessage: "Payment not found." });
       intents.delete(ref);
-      return { payer: signature.slice(3), lamports: i.lamports };
+      return { payer: signature.slice(3), currency: "SOL", lamports: i.lamports };
     },
     pay(transfers) { sent.push(transfers); return Promise.resolve("tx" + sent.length); },
     idle: () => Promise.resolve()

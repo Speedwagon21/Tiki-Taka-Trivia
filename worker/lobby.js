@@ -54,7 +54,7 @@ export class Lobby {
         }
         if (env.ESCROW_SECRET) {
           const { createEscrow } = await import("../server/escrow.js");
-          escrow = createEscrow({ secret: env.ESCROW_SECRET, rpcUrl: env.SOLANA_RPC || undefined });
+          escrow = createEscrow({ secret: env.ESCROW_SECRET, rpcUrl: env.SOLANA_RPC || undefined, usdcMint: env.USDC_MINT || undefined });
         }
         this.hub = createHub({ cryptoStakes: env.CRYPTO_STAKES === "1", redemption: env.REDEMPTION === "1" }, {}, escrow, coins);
         console.log(`Lobby ready: ${coins ? "accounts and coins on" : "no DATABASE_URL, no accounts"}, ${escrow ? "escrow on" : "stakes simulated"}`);

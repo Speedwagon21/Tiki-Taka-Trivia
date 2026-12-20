@@ -36,10 +36,8 @@ function cleanCoinStake(v, currency) {
 }
 /* A stake in the units it is held in: lamports for SOL, cents for Sweeps Coins, coins for Gold Coins */
 const unitsFor = (currency, stake) => (currency === "SOL" ? Math.round(stake * 1e9) : currency === "SC" ? Math.round(stake * 100) : stake);
-/* Packs are priced in dollars and charged in SOL at this rate.
-   shortcut: a fixed rate from SOL_USD (default 35), switch to a live price feed before taking real SOL */
-const SOL_USD = Number(process.env.SOL_USD) || 35;
-const packLamports = pack => Math.round(pack.usd / SOL_USD * 1e9);
+/* Coin packs are paid in USDC: its 6-decimal units, from the dollar price, so $4.99 is 4,990,000 */
+const packUsdc = pack => Math.round(pack.usd * 100) * 10000;
 function cleanStake(v) {
   const n = typeof v === "number" || typeof v === "string" ? Number(v) : NaN;
   if (!Number.isFinite(n) || n < 0.01 || n > 1000) return null;
@@ -160,7 +158,9 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
     const takeStake = async (w, currency, units, about) => {
       if (COIN(currency)) return takeCoins(w, currency, units, about);
       const d = await deposit(w.msg);
-      if (!d || !paidBy(w, d)) return false;
+      if (!d) return false;
+      if (d.currency !== "SOL") { send({ type: "error", message: "Stakes are paid in SOL.", about }); return false; }
+      if (!paidBy(w, d)) return false;
       if (d.lamports >= units) return true;
       send({ type: "error", message: "That payment doesn't cover this stake.", about });
       manager.refund(w, "SOL");
@@ -236,7 +236,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
         send({
           type: "hello", resumed: Boolean(entry), escrow: escrow ? { address: escrow.address } : null, cryptoStakes,
           coins: coins ? {
-            packs: escrow ? Object.fromEntries(Object.entries(coins.packs).map(([id, p]) => [id, { ...p, lamports: packLamports(p) }])) : null,
+            packs: escrow ? Object.fromEntries(Object.entries(coins.packs).map(([id, p]) => [id, { ...p, usdc: packUsdc(p) }])) : null,
             items: coins.items,
             redemption, redeemMin: REDEEM_MIN, termsVersion: coins.termsVersion, pauses: Object.keys(coins.pauses),
             regionAllowed: regionAllowed(country)
@@ -381,7 +381,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
             console.warn("SANCTIONS: payment from a listed wallet", JSON.stringify({ account, payer: d.payer, signature: msg.deposit.signature }));
             return send({ type: "error", message: "We can't accept a payment from that wallet. Contact us.", about: "store" });
           }
-          if (d.lamports < packLamports(pack)) return send({ type: "error", message: "That payment doesn't cover the pack.", about: "store" });
+          if (d.currency !== "USDC" || d.units < packUsdc(pack)) return send({ type: "error", message: "That payment doesn't cover the pack.", about: "store" });
           try {
             const got = await coins.creditPack(account, msg.pack, msg.deposit.signature);
             send({ type: "bought", pack: msg.pack, gc: got.gc, sc: got.sc });
@@ -389,7 +389,7 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
           }
           catch (err) { if (!err.userMessage) throw err; return send({ type: "error", message: err.userMessage, about: "store" }); }
         }
-        case "intent": {          // "what do I pay, and where?" before a SOL payment
+        case "intent": {          // "what do I pay, and where?" before a payment: USDC for a pack, SOL for a stake
           if (!escrow) return;
           let lamports = null;
           if (msg.pack !== undefined) {
@@ -397,7 +397,8 @@ function createHub(gameOpts = {}, limits = {}, escrow = null, coins = null) {
             if (pack && !regionAllowed(country)) return send({ type: "error", message: "Coin packs aren't available where you are.", about: "intent" });
             const why = pack && await coins.checkPurchase(account, msg.pack);
             if (why) return send({ type: "error", message: why, about: "intent" });
-            lamports = pack ? packLamports(pack) : null;
+            if (!pack) return send({ type: "error", message: "There is nothing to pay for.", about: "intent" });
+            return send({ type: "intent", ...escrow.intent(key, packUsdc(pack), "USDC"), rpc: escrow.rpcUrl });
           }
           else if (msg.room) lamports = entry && entry.room.escrowed && entry.room.currency === "SOL" ? entry.room.units : null;
           else if (msg.code !== undefined) { const info = manager.lookup(msg.code); lamports = info.escrowed && info.currency === "SOL" ? info.units : null; }
