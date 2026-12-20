@@ -1069,6 +1069,50 @@ async function payStake(req, msgId) {
   return { ref: intent.ref, signature };
 }
 
+/* Pays a coin pack in USDC: one Phantom approval for a USDC transfer (amount and decimals checked by the
+   token program) plus the memo that ties it to this player. The first payment ever also opens the game
+   wallet's USDC account. Network fees are still paid in SOL, a fraction of a cent. */
+const TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const ATA_PROGRAM = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+async function payUsdc(req, msgId) {
+  setMsg(msgId, "Preparing your payment…", true);
+  const [intent] = await Promise.all([askIntent(req), loadWeb3()]);
+  const { Connection, PublicKey, Transaction, SystemProgram, TransactionInstruction } = window.solanaWeb3;
+  const conn = new Connection(intent.rpc, "confirmed");
+  const from = new PublicKey(app.wallet.address), mint = new PublicKey(intent.mint);
+  const token = new PublicKey(TOKEN_PROGRAM), ata = new PublicKey(ATA_PROGRAM);
+  const source = PublicKey.findProgramAddressSync([from.toBytes(), token.toBytes(), mint.toBytes()], ata)[0];
+  const dest = new PublicKey(intent.account);
+  const price = (intent.units / 10 ** intent.decimals).toFixed(2);
+  const held = await conn.getTokenAccountBalance(source).then(b => Number(b.value.amount)).catch(() => 0);
+  if (held < intent.units) throw new Error(`You need ${price} USDC on Solana devnet. Get free test USDC at faucet.circle.com.`);
+  const opening = !(await conn.getAccountInfo(dest));      // the very first payment opens the game's USDC account
+  if (await conn.getBalance(from) < (opening ? 2100000 : 10000)) {
+    throw new Error("You need a little devnet SOL for the network fee. Get free test SOL at faucet.solana.com.");
+  }
+  const amount = new Uint8Array(10);
+  amount[0] = 12;                                           // the token program's transferChecked
+  new DataView(amount.buffer).setBigUint64(1, BigInt(intent.units), true);
+  amount[9] = intent.decimals;
+  const tx = new Transaction();
+  if (opening) tx.add(new TransactionInstruction({ programId: ata, data: Uint8Array.of(1), keys: [
+    { pubkey: from, isSigner: true, isWritable: true }, { pubkey: dest, isSigner: false, isWritable: true },
+    { pubkey: new PublicKey(intent.to), isSigner: false, isWritable: false }, { pubkey: mint, isSigner: false, isWritable: false },
+    { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }, { pubkey: token, isSigner: false, isWritable: false }] }));
+  tx.add(
+    new TransactionInstruction({ programId: token, data: amount, keys: [
+      { pubkey: source, isSigner: false, isWritable: true }, { pubkey: mint, isSigner: false, isWritable: false },
+      { pubkey: dest, isSigner: false, isWritable: true }, { pubkey: from, isSigner: true, isWritable: false }] }),
+    new TransactionInstruction({ keys: [], programId: new PublicKey(MEMO_PROGRAM), data: new TextEncoder().encode(intent.ref) }));
+  tx.feePayer = from;
+  tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+  setMsg(msgId, `Approve ${price} USDC in Phantom…`, true);
+  const signed = await provider().signTransaction(tx);
+  setMsg(msgId, "Confirming your payment on Solana devnet…", true);
+  const signature = await conn.sendRawTransaction(signed.serialize());     // devnet only, as with stakes
+  return { ref: intent.ref, signature };
+}
+
 /* Returns what to attach to the next message ({} when simulated or for coins), or null if the payment didn't happen */
 async function lockStake(currency, req, msgId) {
   app.payMsg = msgId;
@@ -1407,7 +1451,7 @@ function renderStore() {
       el("strong", { className: "pack-gc" }, `${fmt(p.gc)} GC`),
       el("span", { className: "pack-sc" }, `+ ${p.sc} Sweeps Coin${p.sc === 1 ? "" : "s"} free`),
       el("button", { className: "btn solid wide", type: "button", onclick: () => buyPack(id) }, `Buy for $${p.usd.toFixed(2)}`),
-      el("span", { className: "pack-extra" }, `Paid as ${fmt4(p.lamports / 1e9)} SOL`))));
+      el("span", { className: "pack-extra" }, `Paid as ${(p.usdc / 1e6).toFixed(2)} USDC`))));
   if (!open) $("packGrid").replaceChildren(el("li", { className: "pack-closed" }, "Coin packs go on sale once payments are switched on. Until then, claim free daily coins from your account."));
   renderShop();
   const list = (a && app.purchases) || [];
@@ -1599,7 +1643,7 @@ async function buyPack(id) {
   busy(true);
   app.payMsg = msgId;
   try {
-    const deposit = await payStake({ pack: id }, msgId);
+    const deposit = await payUsdc({ pack: id }, msgId);
     send({ type: "buy", pack: id, deposit });
   } catch (err) {
     busy(false);

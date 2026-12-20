@@ -140,9 +140,9 @@ function client(port, key) {
   }));
 }
 
-async function coinServer(opts = {}) {
+async function coinServer(opts = {}, escrow = null) {
   const pool = await freshPool(), coins = await createCoins(pool);
-  const { server, stop } = createServer({ ...FAST, ...opts }, {}, null, coins);
+  const { server, stop } = createServer({ ...FAST, ...opts }, {}, escrow, coins);
   await new Promise(r => server.listen(0, r));
   return { pool, coins, port: server.address().port, stop };
 }
@@ -691,4 +691,63 @@ test("admin page: an admin username can't be signed up by someone else, even aft
     if (saved === undefined) delete process.env.ADMIN_USERS; else process.env.ADMIN_USERS = saved;
     await stop();
   }
+});
+
+/* Stand-in escrow: a "signature" of `ok:<wallet>` pays exactly what the intent asked, in its currency;
+   `sol:<wallet>` pays the same number of units in SOL instead */
+function fakeChain() {
+  const intents = new Map();
+  return {
+    address: "EscrowWa11et", rpcUrl: "test", fee: 5000, usdcAccount: "EscrowUsdc",
+    intent(owner, amount, currency = "SOL") {
+      const ref = "ref" + intents.size; intents.set(ref, { owner, amount, currency });
+      return currency === "USDC" ? { ref, to: this.address, currency, units: amount, decimals: 6, mint: "Usdc", account: "EscrowUsdc" } : { ref, to: this.address, lamports: amount };
+    },
+    async verify(owner, ref, signature) {
+      const i = intents.get(ref);
+      if (!i || i.owner !== owner) throw Object.assign(new Error("no"), { userMessage: "Payment not found." });
+      intents.delete(ref);
+      const [kind, payer] = signature.split(":");
+      if (kind === "sol" || i.currency === "SOL") return { payer, currency: "SOL", lamports: i.amount };
+      return { payer, currency: "USDC", units: i.amount };
+    },
+    pay: () => Promise.resolve("tx"), idle: () => Promise.resolve()
+  };
+}
+
+test("coin store: packs are priced and paid in USDC; SOL can't buy a pack and a pack payment can't pay a stake", async () => {
+  const { port, stop } = await coinServer({ cryptoStakes: true }, fakeChain());
+  try {
+    const c = await client(port, "usdc-buyer");
+    const packs = c.inbox.find(m => m.type === "hello").coins.packs;
+    assert.equal(packs.starter.usdc, 4990000, "$4.99 is 4.99 USDC, in its 6-decimal units");
+    assert.equal(packs.welcome.usdc, 1990000);
+    c.send({ type: "register", username: "usdcfan", password: "password123", acceptTerms: true });
+    await c.next("account", m => m.token);
+    const W = "7xQ9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const pay = async (pack, kind) => {
+      c.send({ type: "intent", pack });
+      const intent = await c.next("intent");
+      return { intent, deposit: { ref: intent.ref, signature: `${kind}:${W}` } };
+    };
+
+    // The welcome pack, paid in USDC
+    const { intent, deposit } = await pay("welcome", "ok");
+    assert.equal(intent.currency, "USDC");
+    assert.equal(intent.units, 1990000);
+    c.send({ type: "buy", pack: "welcome", deposit });
+    const bought = await c.next("bought");
+    assert.deepEqual([bought.gc, bought.sc], [PACKS.welcome.gc, PACKS.welcome.sc]);
+
+    // The same number of units in SOL doesn't buy a pack
+    const sol = await pay("starter", "sol");
+    c.send({ type: "buy", pack: "starter", deposit: sol.deposit });
+    assert.match((await c.next("error", m => m.about === "store")).message, /doesn't cover the pack/);
+
+    // A pack's USDC payment can't be used as a SOL stake
+    const other = await pay("starter", "ok");
+    c.send({ type: "create", name: "Fan", wallet: W, stake: 1, currency: "SOL", deposit: other.deposit });
+    assert.match((await c.next("error", m => m.about === "deposit" || /SOL/.test(m.message))).message, /Stakes are paid in SOL/);
+    c.close();
+  } finally { await stop(); }
 });

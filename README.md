@@ -25,7 +25,7 @@ Live football trivia with two ways to play. Every match is three questions that 
 
 Set `DATABASE_URL` to a Postgres database to switch on accounts and coin games. Without it there are no accounts and the GC and SC options are hidden.
 
-- **Gold Coins (GC)** are bought in the coin store: packs from $4.99 to $49.99, plus a one-time $1.99 welcome offer for an account's first purchase. Prices are in dollars and charged in SOL through the escrow at the `SOL_USD` rate (default 35), so the store needs `ESCROW_SECRET` too. They are played for fun and never cash out. Pack sizes and prices are in `PACKS` in `server/coins.js`.
+- **Gold Coins (GC)** are bought in the coin store: packs from $4.99 to $49.99, plus a one-time $1.99 welcome offer for an account's first purchase. Prices are in dollars and paid in USDC on Solana (1 USDC = $1, no exchange rate) through the escrow wallet, so the store needs `ESCROW_SECRET` too. The buyer approves one transfer in Phantom; the server checks on-chain that the right amount of USDC reached the escrow's USDC account, with the payment's memo. Buyers still need a little SOL for the network fee. `USDC_MINT` defaults to Circle's devnet USDC; for real money set it to `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` with a mainnet `SOLANA_RPC`. They are played for fun and never cash out. Pack sizes and prices are in `PACKS` in `server/coins.js`.
 - **The house cut:** the house keeps 10% of every Sweeps Coin pot a player wins (`SC_RAKE`); a draw is refunded in full.
 - **Units:** Sweeps Coins are stored in cents (1 SC = 100), so free amounts like 0.30 a day work. An older database with whole coins is converted once at start-up.
 - **Sweeps Coins (SC)** are never sold. Players get them free (1 on sign-up, 0.30 a day, and a bonus with each Gold Coin pack) and win them from each other in SC rooms. Redemption for prizes is not built yet.
@@ -125,7 +125,7 @@ wrangler.jsonc       Cloudflare config
 The Worker serves `public/` as static assets and sends `/ws` to one Durable Object (`Lobby`) that runs every room, which is the Cloudflare version of "run a single instance". Accounts and coins stay in Postgres.
 
 - Every push to `main` deploys through Workers Builds. To deploy by hand: `npx wrangler login`, then `npm run cf:deploy`.
-- Secrets (Worker → Settings → Variables and Secrets): `DATABASE_URL` (the Postgres connection string; without it there are no accounts or coin games) and, if used, `ESCROW_SECRET` and `SOLANA_RPC`. Plain settings such as `TRUST_PROXY`, `BLOCKED_COUNTRIES`, `SOL_USD`, `CRYPTO_STAKES` and `REDEMPTION` go under `vars` in `wrangler.jsonc`, because each deploy replaces the Worker's plain variables with those.
+- Secrets (Worker → Settings → Variables and Secrets): `DATABASE_URL` (the Postgres connection string; without it there are no accounts or coin games) and, if used, `ESCROW_SECRET` and `SOLANA_RPC`. Plain settings such as `TRUST_PROXY`, `BLOCKED_COUNTRIES`, `USDC_MINT`, `CRYPTO_STAKES` and `REDEMPTION` go under `vars` in `wrangler.jsonc`, because each deploy replaces the Worker's plain variables with those.
 - `scripts/build-cf.js` runs before each deploy: it copies `/vendor/web3.js` into `public/` and writes `public/_headers` with the same security headers the Node server sends.
 - The sanctions list is bundled into the Worker, so after `node scripts/update-sanctions.js`, commit and push to apply it.
 - Rooms live in the Durable Object's memory: a deploy ends matches in progress, as a restart did before.
