@@ -34,5 +34,9 @@
     "vars": { "TRUST_PROXY": "1", "ADMIN_USERS": "" },
     "durable_objects": { "bindings": [{ "name": "LOBBY", "class_name": "Lobby" }] }
   },
-  "observability": { "enabled": true }
+  // Logs, plus Issues: crashes, 5xx responses and console.error with an Error are grouped into issues,
+  // and the "Issue Detected" notification emails the account (Notifications in the dashboard)
+  "observability": { "enabled": true, "issues": { "enabled": true } },
+  // Error stacks in Logs and Issues point at our own files and lines
+  "upload_source_maps": true
 }

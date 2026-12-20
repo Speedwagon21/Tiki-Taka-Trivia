@@ -95,6 +95,15 @@ npm test           # game rules plus multiplayer over real WebSockets
 
 To try it alone, open two browser windows (or one normal and one private). Create a room in one and join with the code in the other, or press "Find an opponent" at the same stake in both.
 
+**Load test.** `scripts/loadtest.js` plays full 4-player matches with many simulated players against a local server. Never point it at the live game.
+- Without a database: `npx wrangler dev`, then `node scripts/loadtest.js --players 2000`.
+- With accounts and Gold Coin rooms: put a `DATABASE_URL` in `.dev.vars` and add `--coins`.
+
+Results on Cloudflare's local runtime (December 2026):
+- **2,000 players at once:** 500 of 500 matches finished, answers acknowledged in 1–3 ms, peak CPU 42% of one core.
+- **Limits:** the game refuses new rooms past 1,000 rooms or 5,000 connections (`maxRooms` and `LIMITS`).
+- **Known weak spot:** password hashing runs inside the one Lobby. 600 sign-ups at once queue for about 22 s, and they delay answers in matches already running by up to 18 s.
+
 ## Admin page
 
 `/admin/` is for running the game from a phone or laptop: headline numbers and live rooms, every player with their balances and coin history, giving or taking back Gold and Sweeps Coins (each change is a ledger row with who did it and why), marking players identity-verified, and reviewing cash-outs. Only accounts listed in `ADMIN_USERS` (comma-separated usernames; in `wrangler.jsonc` on Cloudflare) can use it, and it needs `DATABASE_URL`. It signs in with the same account as the game. To add an admin, have them sign up in the game first, then add their username: nobody can sign up under a name already in `ADMIN_USERS`, so a closed admin account's name can't be taken over.
